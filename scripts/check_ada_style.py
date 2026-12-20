@@ -166,34 +166,36 @@ def comment_text(line):
     return None if text.endswith("--") else text
 
 
-def adjacent_comment(lines, first, step, indent):
-    """Return inclusive line indexes for an adjacent prose comment block."""
+def adjacent_comment(lines, first, step, indent, *, has_text=False):
+    """Return the line indexes occupied by an adjacent prose comment."""
     index = first
-    has_text = False
     while 0 <= index < len(lines) and lines[index].startswith(indent + "--"):
         text = comment_text(lines[index][len(indent):])
         if text is None:
             break
         has_text |= any(char.isalnum() for char in text)
         index += step
-    if has_text:
+    if has_text and index != first:
         last = index - step
-        return min(first, last), max(first, last)
+        return range(min(first, last), max(first, last) + 1)
     return None
 
 
 def contract_comment(lines, decl, used):
     first = decl.sloc_range.start.line - 1
     last = decl.sloc_range.end.line - 1
-    inline = comment_text(lines[last][decl.sloc_range.end.column - 1:])
-    if (inline and (last, last) not in used
-            and any(char.isalnum() for char in inline)):
-        return last, last
-
     indent = lines[first][:len(lines[first]) - len(lines[first].lstrip())]
+    inline = comment_text(lines[last][decl.sloc_range.end.column - 1:])
+    if inline and any(char.isalnum() for char in inline):
+        continuation = adjacent_comment(lines, last + 1, 1, indent,
+                                        has_text=True)
+        block = range(last, continuation.stop if continuation else last + 1)
+        if used.isdisjoint(block):
+            return block
+
     for start, step in ((first - 1, -1), (last + 1, 1)):
         block = adjacent_comment(lines, start, step, indent)
-        if block is not None and block not in used:
+        if block is not None and used.isdisjoint(block):
             return block
     return None
 
@@ -205,14 +207,14 @@ def contract_issues(root, lines):
         if block is None:
             rule = "contract-comment"
         else:
-            used.add(block)
+            used.update(block)
             next_decl = decl.next_sibling
             while (next_decl is not None
                    and not isinstance(next_decl, lal.BasicDecl)):
                 next_decl = next_decl.next_sibling
             if next_decl is None:
                 continue
-            after = max(decl.sloc_range.end.line, block[1] + 1)
+            after = max(decl.sloc_range.end.line, block.stop)
             if any(not line.strip()
                    for line in lines[after:next_decl.sloc_range.start.line - 1]):
                 continue

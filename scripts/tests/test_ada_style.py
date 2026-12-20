@@ -281,6 +281,25 @@ end Probe;
         self.assertIn("contract-comment-gap: 1", result.stdout)
         self.assertIn("contract-comment: 1", result.stdout)
 
+    def test_inline_contract_continuation_belongs_to_the_first_declaration(self):
+        source = """package Probe is
+   procedure Reset; --  Reset the current
+   --  state.
+   procedure Copy;
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:4:4: Add an adjacent contract comment",
+                      result.stdout)
+        self.assertIn("contract-comment: 1", result.stdout)
+        self.assertIn("contract-comment-gap: 1", result.stdout)
+
+        separated = source.replace("   procedure Copy;",
+                                   "\n   --  Copy the state.\n   procedure Copy;")
+        result = self.run_checker(separated, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_contract_comment_gap_before_declaration_after_pragma(self):
         source = """package Probe is
    procedure Reset;
@@ -551,6 +570,22 @@ end Probe;
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("src/probe.adb:3:4:", result.stdout)
         self.assertIn("contract-comment: 1", result.stdout)
+
+    def test_base_cannot_hide_a_removed_contract_behind_a_continuation(self):
+        source = """package body Probe is
+   procedure Reset; --  Reset the current
+   --  state.
+   procedure Copy; --  Copy the current state.
+end Probe;
+"""
+        self.commit_base(source)
+        edited = source.replace(" --  Copy the current state.", "")
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:4:4:", result.stdout)
+        self.assertIn("contract-comment: 1", result.stdout)
+        self.assertIn("contract-comment-gap: 0", result.stdout)
 
     def test_removing_separator_reports_unchanged_body(self):
         self.commit_base(PACKAGE_BODY.format(separator=DIVIDER))
