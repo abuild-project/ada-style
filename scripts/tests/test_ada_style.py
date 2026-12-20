@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the style checker's exit codes and exact diagnostic locations."""
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -10,6 +11,11 @@ import unittest
 
 
 CHECKER = Path(__file__).resolve().parents[1] / "check_ada_style.py"
+ALL_RULES = (
+    "with-layout", "profile-opening", "formal-layout", "body-is", "package-is",
+    "named-actual-layout", "subprogram-separator", "contract-comment",
+    "contract-comment-gap", "final-newline",
+)
 DIVIDER = "   " + "-" * 73 + "\n"
 PACKAGE_BODY = """package body Probe is
    procedure First
@@ -27,12 +33,27 @@ end Probe;
 """
 
 
+def write_profile(path, *, source_dirs=("src",), rules=ALL_RULES,
+                  package_is_allows_multiline_aspects=False,
+                  separator_widths=(73,)):
+    path.write_text(
+        f"source_dirs = {json.dumps(source_dirs)}\n"
+        f"rules = {json.dumps(rules)}\n"
+        f"package_is_allows_multiline_aspects = "
+        f"{json.dumps(package_is_allows_multiline_aspects)}\n"
+        f"separator_widths = {json.dumps(separator_widths)}\n",
+        encoding="utf-8")
+
+
 class AdaStyleTests(unittest.TestCase):
-    def run_checker(self, source, filename="probe.adb"):
+    def run_checker(self, source, filename="probe.adb", **settings):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / filename
+            profile = Path(directory) / "style.toml"
             path.write_text(source, encoding="utf-8")
-            return subprocess.run([sys.executable, CHECKER, path],
+            write_profile(profile, **settings)
+            return subprocess.run([sys.executable, CHECKER,
+                                   "--profile", profile, path],
                                   text=True, capture_output=True, check=False)
 
     def test_valid_layout(self):
@@ -151,26 +172,79 @@ end Probe;
                                  result.stdout + result.stderr)
                 self.assertIn("profile-opening: 1", result.stdout)
 
-    def test_multiline_access_profile_and_return_only_wrap(self):
+    def test_multiline_access_profile(self):
         source = """package Probe is
    type Callback is access function
      (Value : Integer)
       return Boolean;
-
-   function Read (Value : Integer) return Integer;
-   --  Return the current value.
 end Probe;
 """
         result = self.run_checker(source, "probe.ads")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-        edited = source.replace("     (Value", "      (Value", 1)
-        edited = edited.replace(") return Integer;", ")\n      return Integer;")
+        edited = source.replace("     (Value", "      (Value")
         result = self.run_checker(edited, "probe.ads")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("probe.ads:3:7:", result.stdout)
-        self.assertIn("probe.ads:6:18:", result.stdout)
-        self.assertIn("profile-opening: 2", result.stdout)
+        self.assertIn("profile-opening: 1", result.stdout)
+
+    def test_profile_opening_ignores_a_return_only_wrap(self):
+        source = """package Probe is
+   function Read (Value : Integer)
+      return Integer;
+   --  Return the current value.
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("profile-opening: 0", result.stdout)
+
+        edited = source.replace(" (Value", "\n      (Value")
+        result = self.run_checker(edited, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:3:7:", result.stdout)
+        self.assertIn("profile-opening: 1", result.stdout)
+
+    def test_profile_can_allow_multiline_package_aspects(self):
+        source = """package Probe
+  with Pure
+is
+end Probe;
+"""
+        result = self.run_checker(
+            source, "probe.ads", package_is_allows_multiline_aspects=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("package-is: 0", result.stdout)
+
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("package-is: 1", result.stdout)
+
+    def test_profile_accepts_both_configured_separator_widths(self):
+        for width in (69, 70, 73):
+            with self.subTest(width=width):
+                source = PACKAGE_BODY.format(
+                    separator="   " + "-" * width + "\n")
+                result = self.run_checker(source, "probe.adb",
+                                          separator_widths=(70, 73))
+                expected = int(width == 69)
+                self.assertEqual(result.returncode, expected,
+                                 result.stdout + result.stderr)
+                self.assertIn(f"subprogram-separator: {expected}",
+                              result.stdout)
+                if expected:
+                    self.assertIn("one line of 70 or 73 hyphens", result.stdout)
+
+    def test_disabled_rules_are_omitted_from_findings_and_summary(self):
+        source = "procedure Probe is\nbegin\n   null;\nend Probe;\n"
+        result = self.run_checker(source, rules=("final-newline",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("final-newline: 0", result.stdout)
+        self.assertNotIn("body-is", result.stdout)
+
+        result = self.run_checker(source.rstrip("\n"), rules=("final-newline",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("final-newline: 1", result.stdout)
 
     def test_package_is_stays_on_name_line(self):
         source = """package body Probe.Child is
@@ -391,6 +465,8 @@ class AdaStyleBaseTests(unittest.TestCase):
         self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.repo / "src" / "probe.adb"
         self.source.parent.mkdir()
+        self.profile = self.repo / "style.toml"
+        write_profile(self.profile)
         self.git("init", "--template=")
 
     def git(self, *args):
@@ -406,8 +482,11 @@ class AdaStyleBaseTests(unittest.TestCase):
         self.git("commit", "-m", "Record base")
 
     def run_checker(self, *args, base="HEAD"):
+        command = [sys.executable, CHECKER, "--profile", self.profile]
+        if base is not None:
+            command.extend(("--base", base))
         return subprocess.run(
-            [sys.executable, CHECKER, "--base", base, *args],
+            [*command, *args],
             cwd=self.repo, capture_output=True, check=False, text=True)
 
     def test_new_violation_on_an_unchanged_line(self):
@@ -518,7 +597,8 @@ end Probe;
         empty.mkdir()
 
         result = subprocess.run(
-            [sys.executable, CHECKER, "--base", "HEAD"], cwd=empty,
+            [sys.executable, CHECKER, "--profile", self.profile,
+             "--base", "HEAD"], cwd=empty,
             capture_output=True, check=False, text=True)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("no Ada source files selected", result.stderr)
@@ -652,6 +732,96 @@ end Probe;
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for rule in ("with-layout", "profile-opening", "package-is"):
             self.assertIn(f"{rule}: 0", result.stdout)
+
+    def test_base_uses_the_same_profile_as_the_worktree(self):
+        write_profile(self.profile, separator_widths=(70,))
+        self.commit_base(PACKAGE_BODY.format(separator="   " + "-" * 70 + "\n"))
+        edited = PACKAGE_BODY.format(separator=DIVIDER)
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:9:4:", result.stdout)
+        self.assertIn("subprogram-separator: 1", result.stdout)
+
+    def test_profile_selects_tracked_project_directories(self):
+        paths = {
+            "src/probe.adb", "tools/probe.adb", "tests/probe.adb",
+            "parser/probe.adb", "cli/src/probe.adb", "cli/probe.adb",
+            "examples/probe.adb",
+            "perf/probe.adb", "vendor/probe.adb",
+        }
+        source = """with Ada.Text_IO, Ada.Streams;
+package Probe is
+end Probe;
+"""
+        for name in paths:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+        self.git("add", "--", *sorted(paths))
+
+        write_profile(self.profile, source_dirs=("src", "tests", "cli/src",
+                                                 "examples"))
+        result = self.run_checker(base=None)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        locations = re.findall(r"^([^:\n]+):1:\d+: ", result.stdout, re.MULTILINE)
+        self.assertCountEqual(locations, ("src/probe.adb", "tests/probe.adb",
+                                          "cli/src/probe.adb", "examples/probe.adb"))
+
+        result = self.run_checker("vendor/probe.adb", base=None)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Checked 1 Ada files", result.stdout)
+        self.assertIn("vendor/probe.adb:1:", result.stdout)
+
+    def test_profile_can_be_loaded_from_a_project_file(self):
+        write_profile(self.profile, rules=("final-newline",))
+        self.commit_base("procedure Probe is\nbegin\n   null;\nend Probe;\n")
+        self.source.write_text("procedure Probe is\nbegin\n   null;\nend Probe;",
+                               encoding="utf-8")
+
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("final-newline: 1", result.stdout)
+        self.assertNotIn("body-is:", result.stdout)
+
+        result = subprocess.run(
+            [sys.executable, CHECKER, "--base", "HEAD"], cwd=self.repo,
+            capture_output=True, check=False, text=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--profile", result.stderr)
+
+        self.profile.unlink()
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("style.toml", result.stderr)
+
+        valid = 'source_dirs = ["src"]\nrules = ["final-newline"]\n'
+        for contents, error in (
+                (valid + "unknown_key = true\n", "unknown profile keys: unknown_key"),
+                (valid.replace('"final-newline"', ""), "at least one rule"),
+                (valid.replace("final-newline", "missing-rule"), "missing-rule")):
+            with self.subTest(contents=contents):
+                self.profile.write_text(contents, encoding="utf-8")
+                result = self.run_checker()
+                self.assertEqual(result.returncode, 2,
+                                 result.stdout + result.stderr)
+                self.assertIn(error, result.stderr)
+
+    def test_each_source_directory_requires_a_tracked_ada_file(self):
+        source = "procedure Probe\nis\nbegin\n   null;\nend Probe;\n"
+        self.commit_base(source)
+        write_profile(self.profile, source_dirs=("src", "mistyped"))
+
+        for base in (None, "HEAD"):
+            with self.subTest(base=base):
+                result = self.run_checker(base=base)
+                self.assertEqual(result.returncode, 2,
+                                 result.stdout + result.stderr)
+                self.assertIn("source_dirs: mistyped", result.stderr)
+
+        result = self.run_checker("src/probe.adb", base=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Checked 1 Ada files", result.stdout)
 
 
 if __name__ == "__main__":

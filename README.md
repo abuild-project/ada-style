@@ -23,14 +23,36 @@ python3 -m pip install --no-index --no-deps --only-binary=:all: \
 
 ## Check a project
 
-Run the checker from the root of the project being checked. The default
-file selection inherited from Abuild is tracked `.ads` and `.adb` files
-under `src`, `tools`, `tests` and `parser`. Pass file paths explicitly
-to select a different set, including files in other directories.
+Each project maintains its own profile, usually as `ada-style.toml` in
+the project root. Pass its path with the required `--profile FILE` option.
+`source_dirs` is relative to the current directory, so run the checker
+from the project root. Both `source_dirs` and `rules` must be nonempty.
+
+```toml
+source_dirs = ["src", "tests"]
+rules = [
+    "with-layout",
+    "profile-opening",
+    "package-is",
+    "subprogram-separator",
+    "final-newline",
+]
+package_is_allows_multiline_aspects = false
+separator_widths = [73]
+```
+
+By default, the checker selects Git-tracked `.ads` and `.adb` files in
+the listed directories. Explicit file arguments override this selection.
+Without explicit files, each entry in `source_dirs` must match at least
+one tracked Ada file.
+The summary shows counts for the enabled rule identifiers. The optional
+`package_is_allows_multiline_aspects` boolean defaults to `false`.
+`separator_widths` defaults to `[73]`.
 
 ```sh
 checker=/path/to/ada-style/scripts/check_ada_style.py
-python3 "$checker" src/example.ads src/example.adb
+python3 "$checker" --profile ada-style.toml
+python3 "$checker" --profile ada-style.toml src/example.ads src/example.adb
 ```
 
 For a merge request, pass its base commit as `--base`. For example, a
@@ -38,28 +60,30 @@ topic targeting `origin/master` can use:
 
 ```sh
 base=$(git merge-base HEAD origin/master) &&
-    python3 "$checker" --base "$base"
+    python3 "$checker" --profile ada-style.toml --base "$base"
 ```
 
 The base commit must be available locally. The checker compares complete
 versions of changed files with the current working tree, including
 uncommitted edits. Add new Ada files to the index before comparing. The
-checker follows renames detected by Git and skips deleted files.
+checker follows renames detected by Git and skips deleted files. It
+applies the profile from the working tree to both versions. Review the
+profile's diff itself for any rules the merge request relaxes.
 
 Findings include the source file, line, column and rule identifier.
 `--summary-only` prints counts. Exit status `0` means the checked files
-are clean, `1` means style findings, and `2` means a parse, file, Git or
-dependency error.
+are clean, `1` means style findings, and `2` means a profile, source
+selection, parse, file, Git or dependency error.
 
 ## Rules
 
 - `with-layout` requires one package per context `with` clause and one
   clause per line.
-- `profile-opening` places the opening parenthesis of a multiline
-  subprogram profile on the line immediately after its header, two
-  columns in from the header's indentation. It includes
-  access-to-subprogram profiles and profiles where only the function
-  result wraps.
+- `profile-opening` places the opening parenthesis of a subprogram's
+  parameter list on the line immediately after its header, two columns
+  in from the header's indentation, when the list extends beyond the
+  header line. It includes access-to-subprogram profiles. Line breaks
+  confined to a function result are outside this rule.
 - `formal-layout` requires each formal parameter in a profile with more
   than one parameter to start on its own line. Grouped declarations count
   each name separately. The next parameter needs a new line after the
@@ -69,11 +93,14 @@ dependency error.
   this rule.
 - `package-is` places `is` on the line where the package name ends in
   package declarations and bodies, including generic package declarations.
+  With `package_is_allows_multiline_aspects` enabled, packages with
+  aspects can place `is` on a subsequent line.
 - `named-actual-layout` requires a separate line for each named argument
   in a multiline call. Single-line calls and aggregates are outside
   this rule.
-- `subprogram-separator` requires one plain line of 73 hyphens between
+- `subprogram-separator` requires one plain hyphen line between
   consecutive subprogram bodies declared directly in a package body.
+  The number of hyphens must be one of the configured `separator_widths`.
 - `contract-comment` requires adjacent prose for a covered subprogram
   declaration. Place the comment at the declaration's indentation on
   the preceding or following line, or inline after the final semicolon.
