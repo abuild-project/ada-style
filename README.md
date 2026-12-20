@@ -51,10 +51,52 @@ Findings include the source file, line, column and rule identifier.
 are clean, `1` means style findings, and `2` means a parse, file, Git or
 dependency error.
 
-The imported rules cover context clauses, subprogram profiles, placement
-of `is`, multiline named arguments, body separators, contract comments and
-the final newline. The base comparison also reports existing contract
-comment defects on materially changed declarations.
+## Rules
+
+- `with-layout` requires one package per context `with` clause and one
+  clause per line.
+- `profile-opening` places the opening parenthesis of a multiline
+  subprogram profile on the line immediately after its header, two
+  columns in from the header's indentation. It includes
+  access-to-subprogram profiles and profiles where only the function
+  result wraps.
+- `formal-layout` requires each formal parameter in a profile with more
+  than one parameter to start on its own line. Grouped declarations count
+  each name separately. The next parameter needs a new line after the
+  end of the preceding parameter, including a multiline type or default.
+- `body-is` places the `is` of a subprogram body on its own code line.
+  Expression functions, null procedures and separate stubs are outside
+  this rule.
+- `package-is` places `is` on the line where the package name ends in
+  package declarations and bodies, including generic package declarations.
+- `named-actual-layout` requires a separate line for each named argument
+  in a multiline call. Single-line calls and aggregates are outside
+  this rule.
+- `subprogram-separator` requires one plain line of 73 hyphens between
+  consecutive subprogram bodies declared directly in a package body.
+- `contract-comment` requires adjacent prose for a covered subprogram
+  declaration. Place the comment at the declaration's indentation on
+  the preceding or following line, or inline after the final semicolon.
+- `contract-comment-gap` requires a blank line after the declaration and
+  its comment before the next declaration or body.
+- `final-newline` requires a newline at the end of each source file.
+
+Contract comment checks cover ordinary, abstract and generic subprogram
+declarations, including local forward declarations. They also cover
+null procedures and expression functions in package specifications.
+Bodies that serve as their own declarations, generic formal subprograms,
+and null procedures and expression functions in bodies are outside that
+scope.
+
+Comment ownership follows placement. A comment directly between a
+declaration outside the contract check and a covered subprogram declaration
+counts for the latter. Indent with spaces since the checker does not
+support tabs.
+
+The checker verifies comment placement and the presence of prose. The
+contract's meaning is reviewed separately. The base comparison also
+reports existing contract comment defects on materially changed
+declarations.
 
 ## Tests
 
