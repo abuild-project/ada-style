@@ -336,16 +336,16 @@ def main():
                         help="Omit per-finding diagnostics")
     args = parser.parse_args()
     files = args.files or tracked_sources()
+    if not files:
+        parser.error("no Ada source files selected")
     if args.base is not None:
         base = git("rev-parse", "--verify", "--end-of-options",
                    f"{args.base}^{{commit}}").decode("ascii").strip()
         sources = list(changed_sources(base, files))
         base_context = lal.AnalysisContext(charset=SOURCE_CHARSET,
                                            with_trivia=False)
-    elif files:
-        sources = [(filename, None) for filename in files]
     else:
-        parser.error("no Ada source files selected")
+        sources = [(filename, None) for filename in files]
 
     context = lal.AnalysisContext(charset=SOURCE_CHARSET, with_trivia=False)
     counts = Counter()

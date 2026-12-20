@@ -512,6 +512,17 @@ end Probe;
         self.assertNotIn("src/renamed probe.adb:", result.stdout)
         self.assertIn("body-is: 1", result.stdout)
 
+    def test_base_requires_sources_in_the_current_directory(self):
+        self.commit_base("procedure Probe\nis\nbegin\n   null;\nend Probe;\n")
+        empty = self.repo / "empty"
+        empty.mkdir()
+
+        result = subprocess.run(
+            [sys.executable, CHECKER, "--base", "HEAD"], cwd=empty,
+            capture_output=True, check=False, text=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("no Ada source files selected", result.stderr)
+
     def test_unchanged_or_deleted_sources_require_no_parse(self):
         self.commit_base("procedure Broken (")
 
