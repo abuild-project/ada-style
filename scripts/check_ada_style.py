@@ -31,6 +31,8 @@ RULES = {
     "body-is": "Put the subprogram body's 'is' on its own line.",
     "package-is": "Put the package's 'is' on the same line as its name.",
     "named-actual-layout": "Put each named argument on its own line.",
+    "arrow-alignment": "Align the group's '=>' tokens in one column.",
+    "colon-alignment": "Align the group's ':' tokens in one column.",
     "subprogram-separator": "Separate package-level subprogram bodies "
                             "with one line of {widths} hyphens.",
     "contract-comment": "Add an adjacent contract comment to the declaration.",
@@ -101,25 +103,45 @@ def shared_line_starts(items, header_end):
         previous_end = end
 
 
+def alignment_issues(rule, tokens):
+    """Compare column positions of separators on distinct source lines."""
+    tokens = list(tokens)
+    if len(tokens) < 2:
+        return
+    locations = [token.sloc_range.start for token in tokens]
+    if len({location.line for location in locations}) != len(tokens):
+        return
+
+    column = locations[0].column
+    for token, location in zip(tokens[1:], locations[1:]):
+        if location.column != column:
+            yield Finding(rule, token)
+
+
 def layout_issues(unit, content, settings):
     root = unit.root
 
     # Libadalang locations are relative to the file, but unit.text may
     # exclude header comments and blank lines before the first Ada token.
     lines = content.decode(SOURCE_CHARSET).split("\n")
+    check_arrows = "arrow-alignment" in settings.rules
+    check_colons = "colon-alignment" in settings.rules
     yield from with_clause_issues(root)
 
     for profile in root.findall(lal.Params):
         opening = profile.token_start
         header_end = opening.previous.sloc_range.end.line
-        if (isinstance(profile.parent, lal.SubpSpec)
-                and profile.sloc_range.end.line > header_end):
+        is_subprogram = isinstance(profile.parent, lal.SubpSpec)
+        if is_subprogram and profile.sloc_range.end.line > header_end:
             header = lines[header_end - 1].expandtabs()
             indent = len(header) - len(header.lstrip())
             location = opening.sloc_range.start
             if (location.line != header_end + 1
                     or location.column - 1 != indent + 2):
                 yield Finding("profile-opening", opening)
+        if is_subprogram and check_colons:
+            colons = (param.f_ids[-1].token_end.next for param in profile.f_params)
+            yield from alignment_issues("colon-alignment", colons)
 
         # A grouped declaration has one item per defining name. The last
         # name occupies the rest of the declaration, including its default.
@@ -152,11 +174,51 @@ def layout_issues(unit, content, settings):
         for argument in shared_line_starts(arguments, header_end):
             if isinstance(argument, lal.ParamAssoc) and argument.f_designator:
                 yield Finding("named-actual-layout", argument.token_start)
+        if check_arrows:
+            arrows = (arg.f_designator.token_end.next for arg in call.f_suffix
+                      if isinstance(arg, lal.ParamAssoc) and arg.f_designator)
+            yield from alignment_issues("arrow-alignment", arrows)
+
+    if check_arrows:
+        yield from aggregate_arrow_issues(root)
+    if check_colons:
+        yield from record_colon_issues(root, lines)
 
     yield from package_is_issues(root,
                                 settings.package_is_allows_multiline_aspects)
     yield from separator_issues(root, lines, settings.separator_widths)
     yield from contract_issues(root, lines)
+
+
+def aggregate_arrow_issues(root):
+    for aggregate in root.findall(lal.BaseAggregate):
+        if aggregate.sloc_range.start.line == aggregate.sloc_range.end.line:
+            continue
+        arrows = (assoc.f_designators.token_end.next
+                  for assoc in aggregate.f_assocs
+                  if isinstance(assoc, lal.AggregateAssoc)
+                  and len(assoc.f_designators) > 0)
+        yield from alignment_issues("arrow-alignment", arrows)
+
+
+def record_colon_issues(root, lines):
+    for components in root.findall(lal.ComponentList):
+        colons = []
+        previous_end = None
+        for component in components.f_components:
+            is_field = isinstance(component, lal.ComponentDecl)
+            start = component.sloc_range.start.line - 1
+            if not is_field or (previous_end is not None and any(
+                    not line.strip() or line.lstrip().startswith("--")
+                    for line in lines[previous_end:start])):
+                yield from alignment_issues("colon-alignment", colons)
+                colons = []
+            if is_field:
+                colons.append(component.f_ids[-1].token_end.next)
+                previous_end = component.sloc_range.end.line
+            else:
+                previous_end = None
+        yield from alignment_issues("colon-alignment", colons)
 
 
 def with_clause_issues(root):

@@ -34,6 +34,8 @@ rules = [
     "with-layout",
     "profile-opening",
     "package-is",
+    "arrow-alignment",
+    "colon-alignment",
     "subprogram-separator",
     "final-newline",
 ]
@@ -98,6 +100,20 @@ selection, parse, file, Git or dependency error.
 - `named-actual-layout` requires a separate line for each named argument
   in a multiline call. Single-line calls and aggregates are outside
   this rule.
+- `arrow-alignment` aligns `=>` in named arguments of multiline calls
+  and in named associations of all multiline aggregates, including
+  record, array, extension and delta aggregates. It includes
+  `others =>` and compares groups of two or more arrows when each is
+  on a separate line, using the first arrow as the diagnostic reference.
+  A long name that shifts its arrow out of the column still produces
+  a finding when `=>` ends the line and the value wraps.
+- `colon-alignment` aligns `:` within the formal parameter list of a
+  subprogram and within consecutive fields of a record. It checks
+  groups of two or more colons when each is on a separate line, using
+  the first colon as the diagnostic reference. Blank lines, standalone
+  comments and intervening declarations separate record field groups.
+  A trailing comment stays with its field. Each variant is a separate
+  scope.
 - `subprogram-separator` requires one plain hyphen line between
   consecutive subprogram bodies declared directly in a package body.
   The number of hyphens must be one of the configured `separator_widths`.

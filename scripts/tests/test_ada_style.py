@@ -13,8 +13,9 @@ import unittest
 CHECKER = Path(__file__).resolve().parents[1] / "check_ada_style.py"
 ALL_RULES = (
     "with-layout", "profile-opening", "formal-layout", "body-is", "package-is",
-    "named-actual-layout", "subprogram-separator", "contract-comment",
-    "contract-comment-gap", "final-newline",
+    "named-actual-layout", "arrow-alignment", "colon-alignment",
+    "subprogram-separator", "contract-comment", "contract-comment-gap",
+    "final-newline",
 )
 DIVIDER = "   " + "-" * 73 + "\n"
 PACKAGE_BODY = """package body Probe is
@@ -90,9 +91,9 @@ end Probe;
      (X : Integer; Y : Integer) return Boolean); --  Accept a callback.
 
    procedure Handle
-     (Left : Integer;
+     (Left  : Integer;
       Right : Integer;
-      Fn : access function
+      Fn    : access function
         (X : Integer;
          Y : Integer) return Boolean)
      with Pre => Left < Right is
@@ -120,7 +121,7 @@ end Probe;
     def test_formal_after_multiline_default(self):
         source = """package Probe is
    procedure Handle
-     (First : Integer :=
+     (First  : Integer :=
         Default_Value (1); Second : Integer);
    --  Process a pair of values.
 end Probe;
@@ -155,7 +156,7 @@ end Probe;
     def test_multiline_profile_opening_follows_header_with_two_spaces(self):
         source = """package Probe is
    overriding procedure Handle
-     (First : Integer;
+     (First  : Integer;
       Second : Integer);
    --  Process a pair of values.
 end Probe;
@@ -453,6 +454,223 @@ end Probe;
         self.assertIn("probe.adb:6:23:", result.stdout)
         self.assertIn("named-actual-layout: 1", result.stdout)
 
+    def test_arrow_alignment_in_labels_array(self):
+        source = """package Probe is
+   Labels : constant array (States.Outcome) of Unbounded_String :=
+     (States.Current     => U ("up to date"),
+      States.Need_Update => U ("need update"),
+      States.Need_Push   => U ("need push"),
+      States.Need_Both   => U ("need update and push"),
+      States.Need_Rebuild => U ("need rebuild"),
+      States.Other_Local => U ("other local state"),
+      States.Missing     => U ("missing"),
+      States.Not_Checked => U ("not checked"));
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("arrow-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:7:27:", result.stdout)
+        self.assertIn("arrow-alignment: 1", result.stdout)
+
+        aligned = re.sub(r"(States\.(?!Need_Rebuild\b)\w+ +)=>", r"\1 =>", source)
+        result = self.run_checker(aligned, "probe.ads", rules=("arrow-alignment",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_arrow_alignment_in_named_calls(self):
+        source = """procedure Probe
+is
+begin
+   Handle (First => 1, Second => 2);
+   Handle (First => 1, Second => 2,
+           Third => 3);
+   Handle
+     (First => 1,
+      Second => 2);
+end Probe;
+"""
+        result = self.run_checker(source, rules=("arrow-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.adb:9:14:", result.stdout)
+        self.assertIn("arrow-alignment: 1", result.stdout)
+
+        aligned = source.replace("     (First =>", "     (First  =>")
+        result = self.run_checker(aligned, rules=("arrow-alignment",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_arrow_alignment_covers_arrays_and_records(self):
+        source = """package Probe is
+   type Index is (First, Last);
+   type Vector is array (Index) of Integer;
+   type Pair is record
+      First : Integer;
+      Last  : Integer;
+   end record;
+
+   Items : constant Vector :=
+     (First => 1,
+      Last => 2);
+   Fields : constant Pair :=
+     (First => 1,
+      Last => 2);
+   Qualified : constant Vector :=
+     Vector'(First => 1,
+             Last => 2);
+   Bracketed : constant Vector :=
+     [First => 1,
+      Last => 2];
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("arrow-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:11:12:", result.stdout)
+        self.assertIn("probe.ads:14:12:", result.stdout)
+        self.assertIn("probe.ads:17:19:", result.stdout)
+        self.assertIn("probe.ads:20:12:", result.stdout)
+        self.assertIn("arrow-alignment: 4", result.stdout)
+
+    def test_arrow_alignment_includes_others_before_wrapped_values(self):
+        source = """package Probe is
+   type Triple is record
+      X : Integer;
+      Y : Integer;
+      Z : Integer;
+   end record;
+   Wrapped : constant Triple :=
+     (X => 1,
+      others =>
+        2);
+   Crowded : constant Triple :=
+     (X => 1, Y => 2,
+      others => 3);
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("arrow-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:9:14:", result.stdout)
+        self.assertIn("arrow-alignment: 1", result.stdout)
+
+    def test_arrow_alignment_in_extension_and_delta_aggregates(self):
+        source = """package Probe is
+   type Parent is tagged record
+      Value : Integer;
+   end record;
+   type Child is new Parent with record
+      Short : Integer;
+      Longer : Integer;
+   end record;
+   Root : constant Parent := (Value => 0);
+   Extended : constant Child :=
+     (Root with
+      Short => 1,
+      Longer => 2);
+   Updated : constant Child :=
+     (Extended with delta
+      Short => 1,
+      Longer => 2);
+   type Vector is array (1 .. 2) of Integer;
+   Base : constant Vector := (1, 2);
+   Bracketed : constant Vector :=
+     [Base with delta 1 => 3,
+      2  => 4];
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("arrow-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line, column in ((13, 14), (17, 14), (22, 10)):
+            self.assertIn(f"probe.ads:{line}:{column}:", result.stdout)
+        self.assertIn("arrow-alignment: 3", result.stdout)
+
+    def test_arrow_alignment_skips_positional_array_elements(self):
+        source = """package Probe is
+   Items : constant array (1 .. 3) of Integer :=
+     (1,
+       2,
+      3);
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("arrow-alignment",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_colon_alignment_in_function_and_procedure_profiles(self):
+        source = """package Probe is
+   function Read
+     (Key : Integer;
+      Default : Integer) return Integer;
+
+   procedure Write
+     (Item : Integer;
+      Result : out Integer);
+
+   procedure Compact (A : Integer; Long : Integer);
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:4:15:", result.stdout)
+        self.assertIn("probe.ads:8:14:", result.stdout)
+        self.assertIn("colon-alignment: 2", result.stdout)
+
+        aligned = source.replace("(Key :", "(Key     :")
+        aligned = aligned.replace("(Item :", "(Item   :")
+        result = self.run_checker(aligned, "probe.ads", rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_colon_alignment_in_record_field_groups(self):
+        source = """package Probe is
+   type Payload (Variant : Boolean) is record
+      Item : Integer;
+      Long_Field : Integer;
+
+      Row : Integer;
+      case Variant is
+         when True =>
+            A : Integer;
+            Longer : Integer;
+         when False =>
+            Other : Integer;
+      end case;
+   end record;
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:4:18:", result.stdout)
+        self.assertIn("probe.ads:10:20:", result.stdout)
+        self.assertIn("colon-alignment: 2", result.stdout)
+
+        aligned = source.replace("Item :", "Item       :")
+        aligned = aligned.replace("A :", "A      :")
+        result = self.run_checker(aligned, "probe.ads", rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_standalone_comments_split_record_field_groups(self):
+        source = """package Probe is
+   type Pair is record
+      X : Integer;
+      Y : Integer;
+      --  Extents of the record.
+      Width : Natural;
+      Depth : Natural;
+   end record;
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("colon-alignment: 0", result.stdout)
+
+    def test_inline_comments_keep_record_field_groups_together(self):
+        source = """package Probe is
+   type Pair is record
+      Short : Integer; --  Comment on the preceding field.
+      Longer : Integer;
+   end record;
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:4:14:", result.stdout)
+        self.assertIn("colon-alignment: 1", result.stdout)
+
     def test_parse_error_fails_separately(self):
         result = self.run_checker("procedure Broken (")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -567,7 +785,7 @@ end Probe;
         self.commit_base(source)
         self.source.write_text(
             source.replace("   Handle (First", "   Handle\n"
-                           "     (First => 1,\n"
+                           "     (First  => 1,\n"
                            "      Second => 2);\n"
                            "   Handle (First"),
             encoding="utf-8")
@@ -822,6 +1040,22 @@ end Probe;
         result = self.run_checker("src/probe.adb", base=None)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Checked 1 Ada files", result.stdout)
+
+    def test_base_reports_new_whitespace_only_arrow_misalignment(self):
+        source = """package body Probe is
+   Items : constant array (1 .. 2) of Integer :=
+     (1 => 1,
+      2 => 2);
+end Probe;
+"""
+        self.commit_base(source)
+        write_profile(self.profile, rules=("arrow-alignment",))
+        self.source.write_text(source.replace("2 =>", "2  =>"),
+                               encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:4:10:", result.stdout)
+        self.assertIn("arrow-alignment: 1", result.stdout)
 
 
 if __name__ == "__main__":
