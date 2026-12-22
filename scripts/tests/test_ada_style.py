@@ -15,7 +15,7 @@ ALL_RULES = (
     "with-layout", "profile-opening", "formal-layout", "body-is", "package-is",
     "named-actual-layout", "arrow-alignment", "colon-alignment",
     "subprogram-separator", "contract-comment", "contract-comment-gap",
-    "final-newline",
+    "final-newline", "control-block-gap", "declare-block-gap",
 )
 DIVIDER = "   " + "-" * 73 + "\n"
 PACKAGE_BODY = """package body Probe is
@@ -1134,6 +1134,136 @@ end Probe;
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("src/probe.adb:3:12:", result.stdout)
         self.assertIn("colon-alignment: 1", result.stdout)
+
+    def test_base_reports_new_control_block_gap_in_show_phase(self):
+        source = """procedure Show_Phase
+is
+begin
+   case Event is
+      when Updated =>
+         if not Verbose_Display then
+            return;
+         end if;
+         if not Terminal_Active then
+            Terminal_Active := True;
+            UI.Hide_Cursor;
+         end if;
+         Clear_Worker_Frame;
+         for I in Items'Range loop
+            declare
+               Line : constant String := UI.Format_Worker_Status (Items (I));
+            begin
+               Ada.Text_IO.Put_Line (Line);
+            end;
+         end loop;
+         Ada.Text_IO.Put (Label);
+      when others =>
+         null;
+   end case;
+end Show_Phase;
+"""
+        write_profile(self.profile,
+                      rules=("control-block-gap", "declare-block-gap"))
+        separated = source.replace("         if not Terminal_Active",
+                                   "\n         if not Terminal_Active")
+        self.commit_base(separated)
+        self.source.write_text(source, encoding="utf-8")
+
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:9:10:", result.stdout)
+        self.assertIn("control-block-gap: 1", result.stdout)
+        self.assertIn("declare-block-gap: 0", result.stdout)
+
+        result = self.run_checker(base=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("control-block-gap", result.stdout)
+        self.assertNotIn("declare-block-gap", result.stdout)
+
+        self.commit_base(source)
+        edited = source.replace("UI.Hide_Cursor;", "UI.Hide_Cursor; --  Redraw.")
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Checked 1 Ada files", result.stdout)
+        self.assertIn("control-block-gap: 0", result.stdout)
+
+    def test_base_reports_new_declare_gap_in_clean_packages(self):
+        source = """procedure Clean_Packages
+is
+begin
+   if Workers > Active_Workers then
+      Processes.Restart (Manager_Count => Workers);
+   end if;
+   Checkouts.Cleanup.Run;
+   Finish_Check_Line;
+   for Item of Packages.Results loop
+      Counts (Item.State) := Counts (Item.State) + 1;
+      if Item.State = Checkouts.Failed then
+         Print_Failure (Item);
+      end if;
+   end loop;
+   declare
+      Summary : constant String := "Package cleanup";
+   begin
+      Ada.Text_IO.Put_Line (Summary);
+   end;
+end Clean_Packages;
+"""
+        write_profile(self.profile,
+                      rules=("control-block-gap", "declare-block-gap"))
+        separated = source.replace("   declare\n", "\n   declare\n")
+        self.commit_base(separated)
+        self.source.write_text(source, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:15:4:", result.stdout)
+        self.assertIn("control-block-gap: 0", result.stdout)
+        self.assertIn("declare-block-gap: 1", result.stdout)
+
+        self.commit_base(source)
+        edited = source.replace('"Package cleanup"', '"Cleanup summary"')
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("declare-block-gap: 0", result.stdout)
+
+        commented = source.replace("   declare\n",
+                                   "   --  Print the summary.\n   declare\n")
+        self.source.write_text(commented, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_guard_sequence_stays_together(self):
+        self.commit_base("procedure Probe\nis\nbegin\n   null;\nend Probe;\n")
+        write_profile(self.profile, rules=("control-block-gap",))
+        source = """procedure Probe
+is
+begin
+   if Skip then
+      return;
+   end if;
+   if Invalid then
+      raise Constraint_Error;
+   end if;
+   --  Process the requested work.
+   while Pending loop
+      Process;
+   end loop;
+end Probe;
+"""
+        self.source.write_text(source, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("control-block-gap: 0", result.stdout)
+
+        edited = source.replace("      return;\n",
+                                "      return;\n   else\n      Prepare;\n")
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:9:4:", result.stdout)
+        self.assertIn("control-block-gap: 1", result.stdout)
 
 
 if __name__ == "__main__":

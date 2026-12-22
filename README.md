@@ -36,6 +36,8 @@ rules = [
     "package-is",
     "arrow-alignment",
     "colon-alignment",
+    "control-block-gap",
+    "declare-block-gap",
     "subprogram-separator",
     "final-newline",
 ]
@@ -47,7 +49,7 @@ By default, the checker selects Git-tracked `.ads` and `.adb` files in
 the listed directories. Explicit file arguments override this selection.
 Without explicit files, each entry in `source_dirs` must match at least
 one tracked Ada file.
-The summary shows counts for the enabled rule identifiers. The optional
+The summary shows counts for the rules active in the selected mode. The optional
 `package_is_allows_multiline_aspects` boolean defaults to `false`.
 `separator_widths` defaults to `[73]`.
 
@@ -123,7 +125,18 @@ selection, parse, file, Git or dependency error.
   the preceding or following line, or inline after the final semicolon.
 - `contract-comment-gap` requires a blank line after the declaration and
   its comment before the next declaration or body.
+- `control-block-gap` requires a blank line between consecutive
+  multiline `if` and loop statements at the same nesting level. An `if`
+  with no `elsif` or `else` and a single `return` or `raise` counts as a
+  guard. Consecutive guards can stay together.
+- `declare-block-gap` requires a blank line before a `declare` block
+  immediately following an `if`, `case`, loop or `declare` block at the
+  same nesting level.
 - `final-newline` requires a newline at the end of each source file.
+
+The two block-gap rules run only with `--base`, so they report newly
+introduced findings. A standalone comment line between the statements
+also satisfies either rule.
 
 Contract comment checks cover ordinary, abstract and generic subprogram
 declarations, including local forward declarations. They also cover

@@ -38,8 +38,12 @@ RULES = {
     "contract-comment": "Add an adjacent contract comment to the declaration.",
     "contract-comment-gap": "Leave a blank line after the declaration "
                             "and its contract comment.",
+    "control-block-gap": "Separate consecutive multiline if and loop "
+                         "blocks with a blank line.",
+    "declare-block-gap": "Leave a blank line before 'declare' after a block.",
     "final-newline": "End the source file with a newline.",
 }
+BASE_ONLY_RULES = frozenset(("control-block-gap", "declare-block-gap"))
 
 
 class Profile(NamedTuple):
@@ -183,6 +187,9 @@ def layout_issues(unit, content, settings):
         yield from aggregate_arrow_issues(root)
     if check_colons:
         yield from declaration_colon_issues(root, lines)
+    gap_rules = settings.rules & BASE_ONLY_RULES
+    if gap_rules:
+        yield from statement_gap_issues(root, lines, gap_rules)
 
     yield from package_is_issues(root,
                                 settings.package_is_allows_multiline_aspects)
@@ -227,6 +234,44 @@ def declaration_colon_issues(root, lines):
             else:
                 previous_end = None
         yield from alignment_issues("colon-alignment", colons)
+
+
+def is_return_or_raise_guard(statement):
+    return (isinstance(statement, lal.IfStmt)
+            and len(statement.f_alternatives) == 0
+            and statement.f_else_part is None
+            and len(statement.f_then_stmts) == 1
+            and isinstance(statement.f_then_stmts[0],
+                           (lal.ReturnStmt, lal.RaiseStmt)))
+
+
+def statement_gap_issues(root, lines, rules):
+    """Check selected boundaries between statements in the same scope."""
+    controls = (lal.IfStmt, lal.BaseLoopStmt)
+    blocks = (*controls, lal.CaseStmt, lal.DeclBlock)
+    check_controls = "control-block-gap" in rules
+    check_declares = "declare-block-gap" in rules
+
+    for statements in root.findall(lal.StmtList):
+        for previous, following in pairwise(statements):
+            if (check_declares and isinstance(previous, blocks)
+                    and isinstance(following, lal.DeclBlock)):
+                rule = "declare-block-gap"
+            elif (check_controls
+                  and all(isinstance(item, controls)
+                          and item.sloc_range.start.line < item.sloc_range.end.line
+                          for item in (previous, following))
+                  and not (is_return_or_raise_guard(previous)
+                           and is_return_or_raise_guard(following))):
+                rule = "control-block-gap"
+            else:
+                continue
+
+            end = previous.sloc_range.end.line
+            start = following.sloc_range.start.line - 1
+            if not any(not line.strip() or line.lstrip().startswith("--")
+                       for line in lines[end:start]):
+                yield Finding(rule, following.token_start)
 
 
 def with_clause_issues(root):
@@ -480,6 +525,7 @@ def main():
         base_context = lal.AnalysisContext(charset=SOURCE_CHARSET,
                                            with_trivia=False)
     else:
+        settings = settings._replace(rules=settings.rules - BASE_ONLY_RULES)
         sources = [(filename, None) for filename in files]
 
     context = lal.AnalysisContext(charset=SOURCE_CHARSET, with_trivia=False)
