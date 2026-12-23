@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Matthias Weidle
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 # AdaCore's PyPI wheels for Linux AMD64 and ARM64, respectively.
 libadalang==27.1rc20261126 \
     --hash=sha256:814cf7b5463c71476f2d8dca1915f146f6f30ca7dcd2e898fa96ada8a29df620 \

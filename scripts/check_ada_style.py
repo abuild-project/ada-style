@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Matthias Weidle
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Check Ada source layout without loading a GNAT project."""
 
 import argparse

@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Matthias Weidle
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: debian:trixie
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update
+          apt-get install -y git python3 python3-venv
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned dependency
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --no-deps --only-binary=:all: \
+            --require-hashes -r scripts/ada-style-requirements.txt
+      - name: Run the test suite
+        run: .venv/bin/python scripts/tests/test_ada_style.py
