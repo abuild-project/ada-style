@@ -5,10 +5,6 @@ It accepts explicit files or checks the Git-tracked Ada sources in the
 current checkout. Pass a Git base revision to report new findings in a
 merge request.
 
-The checker, tests and dependency pin were imported byte-for-byte from
-the Abuild Ada style checker spike, whose working tree was based on
-Abuild revision `bbaa0070a`.
-
 ## Setup
 
 Use Debian Trixie on Linux AMD64 or ARM64 with Git and Python 3.13.
@@ -180,5 +176,7 @@ python3 scripts/tests/test_ada_style.py
 
 ## Licence
 
-The imported Abuild material is licensed under GPL-2.0-or-later.
-See [COPYING](COPYING) for the GNU General Public License version 2 text.
+Copyright © 2026 Matthias Weidle.
+
+Ada Style is licensed under GPL-2.0-or-later. See [COPYING](COPYING)
+for the GNU General Public License version 2 text.
