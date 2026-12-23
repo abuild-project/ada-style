@@ -83,25 +83,31 @@ selection, parse, file, Git or dependency error.
 
 - `with-layout` requires one package per context `with` clause and one
   clause per line.
+  [Example](doc/rule-examples.md#with-layout)
 - `profile-opening` places the opening parenthesis of a subprogram's
   parameter list on the line immediately after its header, two columns
   in from the header's indentation, when the list extends beyond the
   header line. It includes access-to-subprogram profiles. Line breaks
   confined to a function result are outside this rule.
+  [Example](doc/rule-examples.md#profile-opening)
 - `formal-layout` requires each formal parameter in a profile with more
   than one parameter to start on its own line. Grouped declarations count
   each name separately. The next parameter needs a new line after the
   end of the preceding parameter, including a multiline type or default.
+  [Example](doc/rule-examples.md#formal-layout)
 - `body-is` places the `is` of a subprogram body on its own code line.
   Expression functions, null procedures and separate stubs are outside
   this rule.
+  [Example](doc/rule-examples.md#body-is)
 - `package-is` places `is` on the line where the package name ends in
   package declarations and bodies, including generic package declarations.
   With `package_is_allows_multiline_aspects` enabled, packages with
   aspects can place `is` on a subsequent line.
+  [Example](doc/rule-examples.md#package-is)
 - `named-actual-layout` requires a separate line for each named argument
   in a multiline call. Single-line calls and aggregates are outside
   this rule.
+  [Example](doc/rule-examples.md#named-actual-layout)
 - `arrow-alignment` aligns `=>` in named arguments of multiline calls
   and in named associations of all multiline aggregates, including
   record, array, extension and delta aggregates. It includes
@@ -109,6 +115,7 @@ selection, parse, file, Git or dependency error.
   on a separate line, using the first arrow as the diagnostic reference.
   A long name that shifts its arrow out of the column still produces
   a finding when `=>` ends the line and the value wraps.
+  [Example](doc/rule-examples.md#arrow-alignment)
 - `colon-alignment` aligns `:` within the formal parameter list of a
   subprogram, consecutive record fields and consecutive object
   declarations such as variables and typed constants. It checks groups
@@ -117,22 +124,29 @@ selection, parse, file, Git or dependency error.
   and intervening declarations separate field and object groups. A
   trailing comment stays with its declaration. Each scope and record
   variant is checked separately.
+  [Example](doc/rule-examples.md#colon-alignment)
 - `subprogram-separator` requires one plain hyphen line between
   consecutive subprogram bodies declared directly in a package body.
   The number of hyphens must be one of the configured `separator_widths`.
+  [Example](doc/rule-examples.md#subprogram-separator)
 - `contract-comment` requires adjacent prose for a covered subprogram
   declaration. Place the comment at the declaration's indentation on
   the preceding or following line, or inline after the final semicolon.
+  [Example](doc/rule-examples.md#contract-comment)
 - `contract-comment-gap` requires a blank line after the declaration and
   its comment before the next declaration or body.
+  [Example](doc/rule-examples.md#contract-comment-gap)
 - `control-block-gap` requires a blank line between consecutive
   multiline `if` and loop statements at the same nesting level. An `if`
   with no `elsif` or `else` and a single `return` or `raise` counts as a
   guard. Consecutive guards can stay together.
+  [Example](doc/rule-examples.md#control-block-gap)
 - `declare-block-gap` requires a blank line before a `declare` block
   immediately following an `if`, `case`, loop or `declare` block at the
   same nesting level.
+  [Example](doc/rule-examples.md#declare-block-gap)
 - `final-newline` requires a newline at the end of each source file.
+  [Example](doc/rule-examples.md#final-newline)
 
 The two block-gap rules run only with `--base`, so they report newly
 introduced findings. A standalone comment line between the statements
