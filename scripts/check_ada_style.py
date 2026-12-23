@@ -182,7 +182,7 @@ def layout_issues(unit, content, settings):
     if check_arrows:
         yield from aggregate_arrow_issues(root)
     if check_colons:
-        yield from record_colon_issues(root, lines)
+        yield from declaration_colon_issues(root, lines)
 
     yield from package_is_issues(root,
                                 settings.package_is_allows_multiline_aspects)
@@ -201,21 +201,29 @@ def aggregate_arrow_issues(root):
         yield from alignment_issues("arrow-alignment", arrows)
 
 
-def record_colon_issues(root, lines):
-    for components in root.findall(lal.ComponentList):
+def declaration_colon_issues(root, lines):
+    kinds = (lal.ObjectDecl, lal.ComponentDecl)
+    scopes = {}
+    for declaration in root.finditer(lambda node: isinstance(node, kinds)):
+        siblings = declaration.parent
+        if isinstance(siblings, lal.AdaNodeList):
+            scopes[siblings] = None
+
+    # Keep each direct declaration list separate, including record variants.
+    for declarations in scopes:
         colons = []
         previous_end = None
-        for component in components.f_components:
-            is_field = isinstance(component, lal.ComponentDecl)
-            start = component.sloc_range.start.line - 1
-            if not is_field or (previous_end is not None and any(
+        for declaration in declarations:
+            has_colon = isinstance(declaration, kinds)
+            start = declaration.sloc_range.start.line - 1
+            if not has_colon or (previous_end is not None and any(
                     not line.strip() or line.lstrip().startswith("--")
                     for line in lines[previous_end:start])):
                 yield from alignment_issues("colon-alignment", colons)
                 colons = []
-            if is_field:
-                colons.append(component.f_ids[-1].token_end.next)
-                previous_end = component.sloc_range.end.line
+            if has_colon:
+                colons.append(declaration.f_ids[-1].token_end.next)
+                previous_end = declaration.sloc_range.end.line
             else:
                 previous_end = None
         yield from alignment_issues("colon-alignment", colons)

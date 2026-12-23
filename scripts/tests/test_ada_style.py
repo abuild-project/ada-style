@@ -643,8 +643,14 @@ end Probe;
         result = self.run_checker(aligned, "probe.ads", rules=("colon-alignment",))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_standalone_comments_split_record_field_groups(self):
+    def test_standalone_comments_split_object_and_record_groups(self):
         source = """package Probe is
+   X : Integer;
+   Y : Integer;
+   --  Extents of the object.
+   Width : Natural;
+   Depth : Natural;
+
    type Pair is record
       X : Integer;
       Y : Integer;
@@ -658,8 +664,10 @@ end Probe;
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("colon-alignment: 0", result.stdout)
 
-    def test_inline_comments_keep_record_field_groups_together(self):
+    def test_inline_comments_keep_object_and_record_groups_together(self):
         source = """package Probe is
+   Short : Integer; --  Comment on the preceding object.
+   Longer : Integer;
    type Pair is record
       Short : Integer; --  Comment on the preceding field.
       Longer : Integer;
@@ -668,7 +676,62 @@ end Probe;
 """
         result = self.run_checker(source, "probe.ads", rules=("colon-alignment",))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("probe.ads:4:14:", result.stdout)
+        self.assertIn("probe.ads:3:11:", result.stdout)
+        self.assertIn("probe.ads:6:14:", result.stdout)
+        self.assertIn("colon-alignment: 2", result.stdout)
+
+    def test_colon_alignment_in_configuration_variables(self):
+        source = """package Probe is
+   Configured_Manager_Path : Unbounded_String;
+   Configured_Socket_Dir   : Unbounded_String;
+   Configured_Socket_Timeout : Duration := 3.0;
+   Configured_Buffer_Size    : Positive := 128 * 1024;
+   Configured_Environment    : Environment_Vectors.Vector;
+   Is_Configured             : Boolean := False;
+   --  Lifecycle state is written only by caller-serialized Initialize,
+   --  Restart and Cleanup calls. Run does not access this state.
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads", rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line in range(4, 8):
+            self.assertIn(f"probe.ads:{line}:30:", result.stdout)
+        self.assertIn("colon-alignment: 4", result.stdout)
+
+        aligned = source.replace("Configured_Manager_Path :",
+                                 "Configured_Manager_Path   :")
+        aligned = aligned.replace("Configured_Socket_Dir   :",
+                                  "Configured_Socket_Dir     :")
+        result = self.run_checker(aligned, "probe.ads", rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_object_colon_alignment_keeps_declaration_groups_separate(self):
+        source = """procedure Probe
+is
+   Low  : Integer;
+   High : constant Integer := 2;
+
+   Count      : Integer;
+   Long_Count : Integer;
+   subtype Count_Type is Integer;
+   Width : Integer;
+   Depth : Integer;
+begin
+   declare
+      X : Integer;
+      Y : Integer;
+   begin
+      null;
+   end;
+end Probe;
+"""
+        result = self.run_checker(source, rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        edited = source.replace("Y :", "Y  :")
+        result = self.run_checker(edited, rules=("colon-alignment",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.adb:14:10:", result.stdout)
         self.assertIn("colon-alignment: 1", result.stdout)
 
     def test_parse_error_fails_separately(self):
@@ -1056,6 +1119,21 @@ end Probe;
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("src/probe.adb:4:10:", result.stdout)
         self.assertIn("arrow-alignment: 1", result.stdout)
+
+    def test_base_reports_new_whitespace_only_object_colon_misalignment(self):
+        source = """package body Probe is
+   First  : Integer;
+   Second : Boolean;
+end Probe;
+"""
+        self.commit_base(source)
+        write_profile(self.profile, rules=("colon-alignment",))
+        self.source.write_text(source.replace("Second :", "Second  :"),
+                               encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:3:12:", result.stdout)
+        self.assertIn("colon-alignment: 1", result.stdout)
 
 
 if __name__ == "__main__":

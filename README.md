@@ -108,12 +108,13 @@ selection, parse, file, Git or dependency error.
   A long name that shifts its arrow out of the column still produces
   a finding when `=>` ends the line and the value wraps.
 - `colon-alignment` aligns `:` within the formal parameter list of a
-  subprogram and within consecutive fields of a record. It checks
-  groups of two or more colons when each is on a separate line, using
-  the first colon as the diagnostic reference. Blank lines, standalone
-  comments and intervening declarations separate record field groups.
-  A trailing comment stays with its field. Each variant is a separate
-  scope.
+  subprogram, consecutive record fields and consecutive object
+  declarations such as variables and typed constants. It checks groups
+  of two or more colons when each is on a separate line, using the first
+  colon as the diagnostic reference. Blank lines, standalone comments
+  and intervening declarations separate field and object groups. A
+  trailing comment stays with its declaration. Each scope and record
+  variant is checked separately.
 - `subprogram-separator` requires one plain hyphen line between
   consecutive subprogram bodies declared directly in a package body.
   The number of hyphens must be one of the configured `separator_widths`.
