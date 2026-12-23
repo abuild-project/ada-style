@@ -15,11 +15,12 @@ apt-get update
 apt-get install -y git python3 python3-venv
 ```
 
-Clone the repository and install the hash-pinned Libadalang wheel from
-PyPI in a virtual environment.
+Clone a release and install the hash-pinned Libadalang wheel from PyPI
+in a virtual environment.
 
 ```sh
-git clone https://github.com/abuild-project/ada-style.git
+git clone --branch v0.1.0 \
+    https://github.com/abuild-project/ada-style.git
 cd ada-style
 python3 -m venv .venv
 .venv/bin/python -m pip install --no-deps --only-binary=:all: \
@@ -35,7 +36,9 @@ a local wheelhouse in place of PyPI.
     -r scripts/ada-style-requirements.txt
 ```
 
-There are no releases yet, so projects should use a fixed commit.
+Pin an exact release in your project, since a later one can report
+additional findings for the same profile. The [changelog](CHANGELOG.md)
+describes each [release](https://github.com/abuild-project/ada-style/releases).
 
 ## Check a project
 
@@ -201,6 +204,8 @@ The merge-request fixtures create their own Git repositories.
 
 The test suite must pass. Add tests and a before-and-after pair in
 the [rule examples](doc/rule-examples.md) for each new or changed rule.
+Describe user-visible changes under Unreleased in the
+[changelog](CHANGELOG.md).
 Contributions are licensed under GPL-2.0-or-later. Follow the private
 reporting process in [SECURITY.md](SECURITY.md) for security issues.
 
