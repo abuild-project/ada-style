@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Check Abuild's Ada source layout without loading a GNAT project."""
+"""Check Ada source layout without loading a GNAT project."""
 
 import argparse
 from collections import Counter
 from difflib import SequenceMatcher
 from itertools import groupby, pairwise
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import sys
+import tomllib
 from typing import NamedTuple
 
 try:
@@ -31,12 +32,56 @@ RULES = {
     "package-is": "Put the package's 'is' on the same line as its name.",
     "named-actual-layout": "Put each named argument on its own line.",
     "subprogram-separator": "Separate package-level subprogram bodies "
-                            "with one line of 73 hyphens.",
+                            "with one line of {widths} hyphens.",
     "contract-comment": "Add an adjacent contract comment to the declaration.",
     "contract-comment-gap": "Leave a blank line after the declaration "
                             "and its contract comment.",
     "final-newline": "End the source file with a newline.",
 }
+
+
+class Profile(NamedTuple):
+    source_dirs: tuple[PurePosixPath, ...]
+    rules: frozenset[str]
+    package_is_allows_multiline_aspects: bool
+    separator_widths: tuple[int, ...]
+
+
+def load_profile(path):
+    with path.open("rb") as source:
+        data = tomllib.load(source)
+
+    unknown_keys = data.keys() - set(Profile._fields)
+    if unknown_keys:
+        keys = ", ".join(sorted(unknown_keys))
+        raise ValueError(f"{path}: unknown profile keys: {keys}")
+
+    directories = data.get("source_dirs")
+    if (not isinstance(directories, list) or not directories
+            or any(not isinstance(item, str) or not item for item in directories)):
+        raise ValueError(f"{path}: source_dirs must list source directories")
+    source_dirs = tuple(PurePosixPath(item) for item in directories)
+    if any(item.is_absolute() or ".." in item.parts for item in source_dirs):
+        raise ValueError(f"{path}: source_dirs must be relative to the project")
+
+    rules = data.get("rules")
+    if not isinstance(rules, list) or not rules:
+        raise ValueError(f"{path}: rules must list at least one rule identifier")
+    for rule in rules:
+        if not isinstance(rule, str) or rule not in RULES:
+            raise ValueError(f"{path}: unknown rule {rule!r}")
+
+    allows_aspects = data.get("package_is_allows_multiline_aspects", False)
+    if not isinstance(allows_aspects, bool):
+        raise ValueError(f"{path}: package_is_allows_multiline_aspects "
+                         "must be a boolean")
+
+    widths = data.get("separator_widths", [73])
+    if (not isinstance(widths, list) or not widths
+            or any(type(width) is not int or width < 3 for width in widths)):
+        raise ValueError(f"{path}: separator_widths must list integers >= 3")
+
+    return Profile(source_dirs, frozenset(rules), allows_aspects, tuple(widths))
 
 
 class Finding(NamedTuple):
@@ -56,7 +101,7 @@ def shared_line_starts(items, header_end):
         previous_end = end
 
 
-def layout_issues(unit, content):
+def layout_issues(unit, content, settings):
     root = unit.root
 
     # Libadalang locations are relative to the file, but unit.text may
@@ -67,9 +112,8 @@ def layout_issues(unit, content):
     for profile in root.findall(lal.Params):
         opening = profile.token_start
         header_end = opening.previous.sloc_range.end.line
-        spec = profile.parent
-        if (isinstance(spec, lal.SubpSpec)
-                and spec.sloc_range.end.line > header_end):
+        if (isinstance(profile.parent, lal.SubpSpec)
+                and profile.sloc_range.end.line > header_end):
             header = lines[header_end - 1].expandtabs()
             indent = len(header) - len(header.lstrip())
             location = opening.sloc_range.start
@@ -109,8 +153,9 @@ def layout_issues(unit, content):
             if isinstance(argument, lal.ParamAssoc) and argument.f_designator:
                 yield Finding("named-actual-layout", argument.token_start)
 
-    yield from package_is_issues(root)
-    yield from separator_issues(root, lines)
+    yield from package_is_issues(root,
+                                settings.package_is_allows_multiline_aspects)
+    yield from separator_issues(root, lines, settings.separator_widths)
     yield from contract_issues(root, lines)
 
 
@@ -124,16 +169,19 @@ def with_clause_issues(root):
         previous_end = clause.sloc_range.end.line
 
 
-def package_is_issues(root):
+def package_is_issues(root, allow_multiline_aspects):
     for package in root.finditer(
             lambda node: isinstance(node, (lal.BasePackageDecl, lal.PackageBody))):
         name = package.f_package_name
-        keyword = (package.f_aspects or name).token_end.next
+        aspects = package.f_aspects
+        if aspects and allow_multiline_aspects:
+            continue
+        keyword = (aspects or name).token_end.next
         if keyword.sloc_range.start.line != name.sloc_range.end.line:
             yield Finding("package-is", keyword)
 
 
-def separator_issues(root, lines):
+def separator_issues(root, lines, widths):
     for package in root.findall(lal.PackageBody):
         for previous, current in pairwise(package.f_decls.f_decls):
             if not (isinstance(previous, lal.SubpBody)
@@ -141,9 +189,9 @@ def separator_issues(root, lines):
                 continue
             gap = lines[previous.sloc_range.end.line:
                         current.sloc_range.start.line - 1]
-            separators = [line for line in map(str.strip, gap)
+            separators = [len(line) for line in map(str.strip, gap)
                           if len(line) > 2 and not line.strip("-")]
-            if separators != ["-" * 73]:
+            if len(separators) != 1 or separators[0] not in widths:
                 yield Finding("subprogram-separator", current.token_start)
 
 
@@ -270,11 +318,11 @@ def matching_tokens(before, after):
                            old_last - old_first)
 
 
-def new_layout_issues(before, after, base_content, content):
+def new_layout_issues(before, after, base_content, content, settings):
     """Keep new findings and contract findings on edited declarations."""
-    current = list(layout_issues(after, content))
+    current = list(layout_issues(after, content, settings))
     previous = {}
-    for rule, token, declaration in layout_issues(before, base_content):
+    for rule, token, declaration in layout_issues(before, base_content, settings):
         previous.setdefault(token.index, []).append((rule, declaration))
     if not current or not previous:
         return current
@@ -292,13 +340,25 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def tracked_sources():
-    paths = git(
-        "ls-files", "-z", "--",
-        "src/*.ads", "src/*.adb", "tools/*.ads", "tools/*.adb",
-        "tests/*.ads", "tests/*.adb", "parser/*.ads", "parser/*.adb",
-    )
-    return [os.fsdecode(name) for name in paths.split(b"\0") if name]
+def tracked_sources(settings):
+    paths = git("ls-files", "-z", "--", "*.ads", "*.adb")
+    selected = []
+    unmatched = set(settings.source_dirs)
+    for name in paths.split(b"\0"):
+        if not name:
+            continue
+        filename = os.fsdecode(name)
+        directory = PurePosixPath(filename).parent
+        matches = [folder for folder in settings.source_dirs
+                   if directory.is_relative_to(folder)]
+        if matches:
+            selected.append(filename)
+            unmatched.difference_update(matches)
+    if unmatched:
+        directories = ", ".join(sorted(map(str, unmatched)))
+        raise ValueError(
+            f"no Ada source files selected for source_dirs: {directories}")
+    return selected
 
 
 def changed_sources(base, files):
@@ -332,12 +392,17 @@ def main():
                         help="Ada sources (default: tracked files)")
     parser.add_argument("--base", metavar="REV",
                         help="report new findings compared with Git revision REV")
+    parser.add_argument("--profile", metavar="FILE", type=Path, required=True,
+                        help="path to the project's TOML style profile")
     parser.add_argument("--summary-only", action="store_true",
                         help="Omit per-finding diagnostics")
     args = parser.parse_args()
-    files = args.files or tracked_sources()
-    if not files:
-        parser.error("no Ada source files selected")
+    try:
+        settings = load_profile(args.profile)
+        files = args.files or tracked_sources(settings)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    widths = " or ".join(map(str, settings.separator_widths))
     if args.base is not None:
         base = git("rev-parse", "--verify", "--end-of-options",
                    f"{args.base}^{{commit}}").decode("ascii").strip()
@@ -358,29 +423,33 @@ def main():
             continue
 
         if old_path is None:
-            issues = list(layout_issues(unit, content))
+            issues = list(layout_issues(unit, content, settings))
         else:
             base_content = git("show", f"{base}:./{old_path}")
             before = base_context.get_from_buffer(old_path, base_content)
             if report_parse_errors(before, f"{args.base}:"):
                 parse_errors += 1
                 continue
-            issues = new_layout_issues(before, unit, base_content, content)
+            issues = new_layout_issues(before, unit, base_content, content,
+                                       settings)
 
         if not content.endswith(b"\n") and (
                 old_path is None or base_content.endswith(b"\n")):
             issues.append(Finding("final-newline", unit.last_token))
 
         for rule, token, _ in issues:
+            if rule not in settings.rules:
+                continue
             counts[rule] += 1
             if not args.summary_only:
                 location = token.sloc_range.start
                 print(f"{filename}:{location.line}:{location.column}: "
-                      f"{RULES[rule]} [{rule}]")
+                      f"{RULES[rule].format(widths=widths)} [{rule}]")
 
     print(f"Checked {len(sources)} Ada files, {parse_errors} with parse errors.")
     for rule in RULES:
-        print(f"{rule}: {counts[rule]}")
+        if rule in settings.rules:
+            print(f"{rule}: {counts[rule]}")
 
     if parse_errors:
         return 2
