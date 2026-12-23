@@ -7,15 +7,35 @@ merge request.
 
 ## Setup
 
-Use Debian Trixie on Linux AMD64 or ARM64 with Git and Python 3.13.
-Install the pinned Libadalang wheel in the environment used to run the
-checker and tests. A local wheelhouse supports offline installation.
+Setup is tested on Debian Trixie with Python 3.13 on AMD64 and ARM64.
+Install the system packages as root.
 
 ```sh
-python3 -m pip install --no-index --no-deps --only-binary=:all: \
-    --require-hashes --find-links=/path/to/wheelhouse \
+apt-get update
+apt-get install -y git python3 python3-venv
+```
+
+Clone the repository and install the hash-pinned Libadalang wheel from
+PyPI in a virtual environment.
+
+```sh
+git clone https://github.com/abuild-project/ada-style.git
+cd ada-style
+python3 -m venv .venv
+.venv/bin/python -m pip install --no-deps --only-binary=:all: \
+    --require-hashes -r scripts/ada-style-requirements.txt
+```
+
+For offline installation, create the same virtual environment and use
+a local wheelhouse in place of PyPI.
+
+```sh
+.venv/bin/python -m pip install --no-deps --only-binary=:all: \
+    --require-hashes --no-index --find-links=/path/to/wheelhouse \
     -r scripts/ada-style-requirements.txt
 ```
+
+There are no releases yet, so projects should use a fixed commit.
 
 ## Check a project
 
@@ -50,9 +70,12 @@ The summary shows counts for the rules active in the selected mode. The optional
 `separator_widths` defaults to `[73]`.
 
 ```sh
-checker=/path/to/ada-style/scripts/check_ada_style.py
-python3 "$checker" --profile ada-style.toml
-python3 "$checker" --profile ada-style.toml src/example.ads src/example.adb
+ada_style_dir=/path/to/ada-style
+checker="$ada_style_dir/scripts/check_ada_style.py"
+ada_style_python="$ada_style_dir/.venv/bin/python"
+cd /path/to/project
+"$ada_style_python" "$checker" --profile ada-style.toml
+"$ada_style_python" "$checker" --profile ada-style.toml src/example.ads src/example.adb
 ```
 
 For a merge request, pass its base commit as `--base`. For example, a
@@ -60,7 +83,7 @@ topic targeting `origin/master` can use:
 
 ```sh
 base=$(git merge-base HEAD origin/master) &&
-    python3 "$checker" --profile ada-style.toml --base "$base"
+    "$ada_style_python" "$checker" --profile ada-style.toml --base "$base"
 ```
 
 The base commit must be available locally. The checker compares complete
@@ -167,11 +190,11 @@ declarations.
 
 ## Tests
 
-Run the suite from this repository's root with the pinned dependency
-installed. The merge-request fixtures create their own Git repositories.
+Run the suite from this repository's root using the virtual environment.
+The merge-request fixtures create their own Git repositories.
 
 ```sh
-python3 scripts/tests/test_ada_style.py
+.venv/bin/python scripts/tests/test_ada_style.py
 ```
 
 ## Licence

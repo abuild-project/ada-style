@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Matthias Weidle
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+.venv/
+__pycache__/
