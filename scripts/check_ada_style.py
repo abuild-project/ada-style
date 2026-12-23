@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""Check Abuild's Ada source layout without loading a GNAT project."""
+
+import argparse
+from collections import Counter
+from difflib import SequenceMatcher
+from itertools import groupby, pairwise
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import NamedTuple
+
+try:
+    import libadalang as lal
+except ImportError as error:
+    print(f"check-ada-style: cannot import Libadalang: {error}",
+          file=sys.stderr)
+    raise SystemExit(2) from error
+
+
+SOURCE_CHARSET = "iso-8859-1"
+
+RULES = {
+    "with-layout": "Put one package per context 'with' clause "
+                   "and one clause per line.",
+    "profile-opening": "Start a multiline profile's '(' on the next line, "
+                       "indented two columns from its header.",
+    "formal-layout": "Put each formal parameter on its own line.",
+    "body-is": "Put the subprogram body's 'is' on its own line.",
+    "package-is": "Put the package's 'is' on the same line as its name.",
+    "named-actual-layout": "Put each named argument on its own line.",
+    "subprogram-separator": "Separate package-level subprogram bodies "
+                            "with one line of 73 hyphens.",
+    "contract-comment": "Add an adjacent contract comment to the declaration.",
+    "contract-comment-gap": "Leave a blank line after the declaration "
+                            "and its contract comment.",
+    "final-newline": "End the source file with a newline.",
+}
+
+
+class Finding(NamedTuple):
+    rule: str
+    token: lal.Token
+    declaration: tuple[str, ...] = ()
+
+
+def shared_line_starts(items, header_end):
+    """Find items that start on a line already used by the profile or call."""
+    starts = Counter(item.sloc_range.start.line for item, _ in items)
+    previous_end = header_end
+    for item, end in items:
+        line = item.sloc_range.start.line
+        if line == previous_end or starts[line] > 1:
+            yield item
+        previous_end = end
+
+
+def layout_issues(unit, content):
+    root = unit.root
+
+    # Libadalang locations are relative to the file, but unit.text may
+    # exclude header comments and blank lines before the first Ada token.
+    lines = content.decode(SOURCE_CHARSET).split("\n")
+    yield from with_clause_issues(root)
+
+    for profile in root.findall(lal.Params):
+        opening = profile.token_start
+        header_end = opening.previous.sloc_range.end.line
+        spec = profile.parent
+        if (isinstance(spec, lal.SubpSpec)
+                and spec.sloc_range.end.line > header_end):
+            header = lines[header_end - 1].expandtabs()
+            indent = len(header) - len(header.lstrip())
+            location = opening.sloc_range.start
+            if (location.line != header_end + 1
+                    or location.column - 1 != indent + 2):
+                yield Finding("profile-opening", opening)
+
+        # A grouped declaration has one item per defining name. The last
+        # name occupies the rest of the declaration, including its default.
+        names = []
+        for spec in profile.f_params:
+            ids = list(spec.f_ids)
+            names.extend((name, name.sloc_range.end.line) for name in ids[:-1])
+            names.append((ids[-1], spec.sloc_range.end.line))
+        if len(names) < 2:
+            continue
+
+        for name in shared_line_starts(names, header_end):
+            yield Finding("formal-layout", name.token_start)
+
+    for body in root.findall(lal.SubpBody):
+        header_end = (body.f_aspects or body.f_subp_spec).token_end
+        keyword = header_end.next
+        # With trivia disabled, the next token is the body's 'is'.
+        line = keyword.sloc_range.start.line
+        if line in (header_end.sloc_range.end.line,
+                    keyword.next.sloc_range.start.line):
+            yield Finding("body-is", keyword)
+
+    for call in root.findall(lal.CallExpr):
+        if (not isinstance(call.f_suffix, lal.AssocList)
+                or call.sloc_range.start.line == call.sloc_range.end.line):
+            continue
+        header_end = call.f_name.sloc_range.end.line
+        arguments = [(arg, arg.sloc_range.end.line) for arg in call.f_suffix]
+        for argument in shared_line_starts(arguments, header_end):
+            if isinstance(argument, lal.ParamAssoc) and argument.f_designator:
+                yield Finding("named-actual-layout", argument.token_start)
+
+    yield from package_is_issues(root)
+    yield from separator_issues(root, lines)
+    yield from contract_issues(root, lines)
+
+
+def with_clause_issues(root):
+    previous_end = 0
+    for clause in root.findall(lal.WithClause):
+        if clause.sloc_range.start.line == previous_end:
+            yield Finding("with-layout", clause.token_start)
+        for package in list(clause.f_packages)[1:]:
+            yield Finding("with-layout", package.token_start)
+        previous_end = clause.sloc_range.end.line
+
+
+def package_is_issues(root):
+    for package in root.finditer(
+            lambda node: isinstance(node, (lal.BasePackageDecl, lal.PackageBody))):
+        name = package.f_package_name
+        keyword = (package.f_aspects or name).token_end.next
+        if keyword.sloc_range.start.line != name.sloc_range.end.line:
+            yield Finding("package-is", keyword)
+
+
+def separator_issues(root, lines):
+    for package in root.findall(lal.PackageBody):
+        for previous, current in pairwise(package.f_decls.f_decls):
+            if not (isinstance(previous, lal.SubpBody)
+                    and isinstance(current, lal.SubpBody)):
+                continue
+            gap = lines[previous.sloc_range.end.line:
+                        current.sloc_range.start.line - 1]
+            separators = [line for line in map(str.strip, gap)
+                          if len(line) > 2 and not line.strip("-")]
+            if separators != ["-" * 73]:
+                yield Finding("subprogram-separator", current.token_start)
+
+
+def needs_contract_comment(node):
+    if isinstance(node, (lal.SubpDecl, lal.AbstractSubpDecl,
+                         lal.GenericSubpDecl)):
+        return True
+    # In a specification, these forms declare the contract and implementation
+    # together. In a body they can complete an already documented declaration.
+    return (isinstance(node, (lal.NullSubpDecl, lal.ExprFunction))
+            and isinstance(node.parent.parent, (lal.PublicPart, lal.PrivatePart)))
+
+
+def comment_text(line):
+    """Return the text of an ordinary Ada comment, including empty lines."""
+    line = line.strip()
+    if not line.startswith("--") or line.startswith(("---", "--!", "--#")):
+        return None
+    text = line[2:].strip()
+    return None if text.endswith("--") else text
+
+
+def adjacent_comment(lines, first, step, indent, *, has_text=False):
+    """Return the line indexes occupied by an adjacent prose comment."""
+    index = first
+    while 0 <= index < len(lines) and lines[index].startswith(indent + "--"):
+        text = comment_text(lines[index][len(indent):])
+        if text is None:
+            break
+        has_text |= any(char.isalnum() for char in text)
+        index += step
+    if has_text and index != first:
+        last = index - step
+        return range(min(first, last), max(first, last) + 1)
+    return None
+
+
+def contract_comment(lines, decl, used):
+    first = decl.sloc_range.start.line - 1
+    last = decl.sloc_range.end.line - 1
+    indent = lines[first][:len(lines[first]) - len(lines[first].lstrip())]
+    inline = comment_text(lines[last][decl.sloc_range.end.column - 1:])
+    if inline and any(char.isalnum() for char in inline):
+        continuation = adjacent_comment(lines, last + 1, 1, indent,
+                                        has_text=True)
+        block = range(last, continuation.stop if continuation else last + 1)
+        if used.isdisjoint(block):
+            return block
+
+    for start, step in ((first - 1, -1), (last + 1, 1)):
+        block = adjacent_comment(lines, start, step, indent)
+        if block is not None and used.isdisjoint(block):
+            return block
+    return None
+
+
+def contract_issues(root, lines):
+    used = set()
+    for decl in root.finditer(needs_contract_comment):
+        block = contract_comment(lines, decl, used)
+        if block is None:
+            rule = "contract-comment"
+        else:
+            used.update(block)
+            next_decl = decl.next_sibling
+            while (next_decl is not None
+                   and not isinstance(next_decl, lal.BasicDecl)):
+                next_decl = next_decl.next_sibling
+            if next_decl is None:
+                continue
+            after = max(decl.sloc_range.end.line, block.stop)
+            if any(not line.strip()
+                   for line in lines[after:next_decl.sloc_range.start.line - 1]):
+                continue
+            rule = "contract-comment-gap"
+
+        # A contract is due when the declaration changes, even if its
+        # previous version also lacked a comment or the required blank line.
+        words = tuple(token.text.casefold()
+                      if token.kind == "Identifier" or token.text.isalpha()
+                      else token.text for token in decl.tokens)
+        yield Finding(rule, decl.token_start, words)
+
+
+def tokens_in_line_context(unit):
+    """Associate each token with the code on the same line."""
+    for _, tokens in groupby(unit.iter_tokens(),
+                             key=lambda token: token.sloc_range.start.line):
+        line = tuple((token.kind, token.text) for token in tokens)
+        for lexeme in line:
+            yield (line, lexeme)
+
+
+def matching_tokens(before, after):
+    """Yield matching token ranges as (old start, new start, length)."""
+    old_tokens = list(tokens_in_line_context(before))
+    new_tokens = list(tokens_in_line_context(after))
+    if old_tokens == new_tokens:
+        yield 0, 0, len(old_tokens)
+        return
+
+    # Prefer matches that retain their line layout. Align just the lexemes
+    # inside replacements so a repeated call with different line breaks
+    # cannot take precedence over a copy whose layout stayed the same.
+    for tag, start, end, new_start, new_end in SequenceMatcher(
+            None, old_tokens, new_tokens, autojunk=False).get_opcodes():
+        if tag == "equal":
+            yield start, new_start, end - start
+        elif tag == "replace":
+            old_lexemes = [lexeme for _, lexeme in old_tokens[start:end]]
+            new_lexemes = [lexeme for _, lexeme in new_tokens[new_start:new_end]]
+            edits = SequenceMatcher(
+                None, old_lexemes, new_lexemes, autojunk=False).get_opcodes()
+            for edit, old_first, old_last, new_first, new_last in edits:
+                # The lexeme may change at an existing occurrence, for
+                # example when a formal parameter is renamed.
+                if (edit == "equal"
+                        or (edit == "replace"
+                            and [kind for kind, _
+                                 in old_lexemes[old_first:old_last]]
+                            == [kind for kind, _
+                                in new_lexemes[new_first:new_last]])):
+                    yield (start + old_first, new_start + new_first,
+                           old_last - old_first)
+
+
+def new_layout_issues(before, after, base_content, content):
+    """Keep new findings and contract findings on edited declarations."""
+    current = list(layout_issues(after, content))
+    previous = {}
+    for rule, token, declaration in layout_issues(before, base_content):
+        previous.setdefault(token.index, []).append((rule, declaration))
+    if not current or not previous:
+        return current
+
+    existing = set()
+    for old_start, new_start, length in matching_tokens(before, after):
+        for offset in range(length):
+            for rule, declaration in previous.get(old_start + offset, ()):
+                existing.add((rule, new_start + offset, declaration))
+    return [issue for issue in current
+            if (issue.rule, issue.token.index, issue.declaration) not in existing]
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def tracked_sources():
+    paths = git(
+        "ls-files", "-z", "--",
+        "src/*.ads", "src/*.adb", "tools/*.ads", "tools/*.adb",
+        "tests/*.ads", "tests/*.adb", "parser/*.ads", "parser/*.adb",
+    )
+    return [os.fsdecode(name) for name in paths.split(b"\0") if name]
+
+
+def changed_sources(base, files):
+    """Yield the current path and its path in the base, if it had one."""
+    selected = {os.path.relpath(path): path for path in files}
+    changes = git("diff", "--relative", "--name-status", "-z",
+                  "--no-ext-diff", "--find-renames", "--diff-filter=AMRT",
+                  "--ignore-submodules=all", base, "--")
+    fields = iter(changes.split(b"\0")[:-1])
+    for status in fields:
+        path = os.fsdecode(next(fields))
+        old_path = path
+        if status.startswith(b"R"):
+            path = os.fsdecode(next(fields))
+        elif status == b"A":
+            old_path = None
+        if path in selected:
+            yield selected[path], old_path
+
+
+def report_parse_errors(unit, prefix=""):
+    diagnostics = unit.diagnostics
+    for diagnostic in diagnostics:
+        print(prefix + unit.format_gnu_diagnostic(diagnostic), file=sys.stderr)
+    return bool(diagnostics)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("files", nargs="*",
+                        help="Ada sources (default: tracked files)")
+    parser.add_argument("--base", metavar="REV",
+                        help="report new findings compared with Git revision REV")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="Omit per-finding diagnostics")
+    args = parser.parse_args()
+    files = args.files or tracked_sources()
+    if not files:
+        parser.error("no Ada source files selected")
+    if args.base is not None:
+        base = git("rev-parse", "--verify", "--end-of-options",
+                   f"{args.base}^{{commit}}").decode("ascii").strip()
+        sources = list(changed_sources(base, files))
+        base_context = lal.AnalysisContext(charset=SOURCE_CHARSET,
+                                           with_trivia=False)
+    else:
+        sources = [(filename, None) for filename in files]
+
+    context = lal.AnalysisContext(charset=SOURCE_CHARSET, with_trivia=False)
+    counts = Counter()
+    parse_errors = 0
+    for filename, old_path in sources:
+        content = Path(filename).read_bytes()
+        unit = context.get_from_buffer(filename, content)
+        if report_parse_errors(unit):
+            parse_errors += 1
+            continue
+
+        if old_path is None:
+            issues = list(layout_issues(unit, content))
+        else:
+            base_content = git("show", f"{base}:./{old_path}")
+            before = base_context.get_from_buffer(old_path, base_content)
+            if report_parse_errors(before, f"{args.base}:"):
+                parse_errors += 1
+                continue
+            issues = new_layout_issues(before, unit, base_content, content)
+
+        if not content.endswith(b"\n") and (
+                old_path is None or base_content.endswith(b"\n")):
+            issues.append(Finding("final-newline", unit.last_token))
+
+        for rule, token, _ in issues:
+            counts[rule] += 1
+            if not args.summary_only:
+                location = token.sloc_range.start
+                print(f"{filename}:{location.line}:{location.column}: "
+                      f"{RULES[rule]} [{rule}]")
+
+    print(f"Checked {len(sources)} Ada files, {parse_errors} with parse errors.")
+    for rule in RULES:
+        print(f"{rule}: {counts[rule]}")
+
+    if parse_errors:
+        return 2
+    return int(bool(counts))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"check-ada-style: {error}", file=sys.stderr)
+        sys.exit(2)

@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""Verify the style checker's exit codes and exact diagnostic locations."""
+
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+CHECKER = Path(__file__).resolve().parents[1] / "check_ada_style.py"
+DIVIDER = "   " + "-" * 73 + "\n"
+PACKAGE_BODY = """package body Probe is
+   procedure First
+   is
+   begin
+      null;
+   end First;
+
+{separator}   procedure Second
+   is
+   begin
+      null;
+   end Second;
+end Probe;
+"""
+
+
+class AdaStyleTests(unittest.TestCase):
+    def run_checker(self, source, filename="probe.adb"):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / filename
+            path.write_text(source, encoding="utf-8")
+            return subprocess.run([sys.executable, CHECKER, path],
+                                  text=True, capture_output=True, check=False)
+
+    def test_valid_layout(self):
+        result = self.run_checker(
+            """procedure Probe
+is
+   procedure Handle
+     (Left  : Integer;
+      Right : Integer)
+     with Pre => Left < Right
+   --  The body starts after this comment.
+   is
+   begin
+      null;
+   end Handle;
+   procedure Empty is null;
+   function F return Integer is (0);
+   Text : constant String := "Handle (Left => 0, Right => 1)";
+   Pair : constant array (1 .. 2) of Integer :=
+     (1 => 10, 2 => 20);
+begin
+   Handle (Left => 0, Right => F);
+   Handle
+     (Left  => 0,
+      Right => F);
+end Probe;
+""")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_violations_in_profiles_and_multiline_calls(self):
+        result = self.run_checker(
+            """procedure Probe is
+   procedure Handle (Left, Right : Integer; Fn : access function
+     (X : Integer; Y : Integer) return Boolean); --  Accept a callback.
+
+   procedure Handle
+     (Left : Integer;
+      Right : Integer;
+      Fn : access function
+        (X : Integer;
+         Y : Integer) return Boolean)
+     with Pre => Left < Right is
+   begin
+      null;
+   end Handle;
+begin
+   Handle (Left => 0, Right => 1,
+           Fn => null);
+end Probe;
+""")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        locations = re.findall(
+            r"^.*probe\.adb:(\d+):(\d+): .* \[([\w-]+)\]$",
+            result.stdout, re.MULTILINE)
+        self.assertCountEqual(
+            [(int(line), int(col), rule) for line, col, rule in locations],
+            [(1, 17, "body-is"), (2, 21, "profile-opening"),
+             (2, 22, "formal-layout"),
+             (2, 28, "formal-layout"), (2, 45, "formal-layout"),
+             (3, 7, "formal-layout"), (3, 20, "formal-layout"),
+             (11, 31, "body-is"), (16, 12, "named-actual-layout"),
+             (16, 23, "named-actual-layout")])
+
+    def test_formal_after_multiline_default(self):
+        source = """package Probe is
+   procedure Handle
+     (First : Integer :=
+        Default_Value (1); Second : Integer);
+   --  Process a pair of values.
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:4:28:", result.stdout)
+        self.assertIn("formal-layout: 1", result.stdout)
+
+        separated = source.replace("; Second", ";\n      Second")
+        result = self.run_checker(separated, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_context_with_clauses_use_one_package_per_line(self):
+        source = """limited private with Ada.Text_IO;
+with Ada.Streams;
+package Probe with Preelaborate is
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        edited = source.replace(
+            "with Ada.Streams;",
+            "with Ada.Streams,\n     Ada.Containers; with Ada.Strings;")
+        result = self.run_checker(edited, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:3:6:", result.stdout)
+        self.assertIn("probe.ads:3:22:", result.stdout)
+        self.assertIn("with-layout: 2", result.stdout)
+
+    def test_multiline_profile_opening_follows_header_with_two_spaces(self):
+        source = """package Probe is
+   overriding procedure Handle
+     (First : Integer;
+      Second : Integer);
+   --  Process a pair of values.
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        for opening in ("Handle (", "Handle\n    (", "Handle\n      (",
+                        "Handle\n\n     ("):
+            with self.subTest(opening=opening):
+                edited = source.replace("Handle\n     (", opening)
+                result = self.run_checker(edited, "probe.ads")
+                self.assertEqual(result.returncode, 1,
+                                 result.stdout + result.stderr)
+                self.assertIn("profile-opening: 1", result.stdout)
+
+    def test_multiline_access_profile_and_return_only_wrap(self):
+        source = """package Probe is
+   type Callback is access function
+     (Value : Integer)
+      return Boolean;
+
+   function Read (Value : Integer) return Integer;
+   --  Return the current value.
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        edited = source.replace("     (Value", "      (Value", 1)
+        edited = edited.replace(") return Integer;", ")\n      return Integer;")
+        result = self.run_checker(edited, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:3:7:", result.stdout)
+        self.assertIn("probe.ads:6:18:", result.stdout)
+        self.assertIn("profile-opening: 2", result.stdout)
+
+    def test_package_is_stays_on_name_line(self):
+        source = """package body Probe.Child is
+   package Nested with Preelaborate is
+   end Nested;
+
+   generic
+   package Generic_Nested is
+   end Generic_Nested;
+
+   package Instance
+   is new Generic_Nested;
+   package Alias renames Nested;
+end Probe.Child;
+"""
+        result = self.run_checker(source)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        edited = source.replace("Probe.Child is", "Probe.Child\nis")
+        edited = edited.replace("Preelaborate is", "Preelaborate\n   is")
+        edited = edited.replace("Generic_Nested is", "Generic_Nested\n   is")
+        result = self.run_checker(edited)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line, column in ((2, 1), (4, 4), (9, 4)):
+            self.assertIn(f"probe.adb:{line}:{column}:", result.stdout)
+        self.assertIn("package-is: 3", result.stdout)
+
+    def test_package_body_separator(self):
+        for separator in ("", "   ----------\n   -- Second --\n"
+                          "   ----------\n", DIVIDER.rstrip() + "-\n",
+                          DIVIDER * 2):
+            with self.subTest(separator=separator):
+                result = self.run_checker(
+                    PACKAGE_BODY.format(separator=separator))
+                self.assertEqual(result.returncode, 1,
+                                 result.stdout + result.stderr)
+                self.assertIn("subprogram-separator: 1", result.stdout)
+
+        result = self.run_checker(PACKAGE_BODY.format(separator=DIVIDER + "\n"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        intervening_decl = PACKAGE_BODY.format(separator="   Count : Integer;\n\n")
+        result = self.run_checker(intervening_decl)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_contract_comment_can_precede_or_follow_a_declaration(self):
+        result = self.run_checker(
+            """package Probe is
+   --  Reset the current state.
+   procedure Reset;
+
+   function Read_Value return Integer;
+   --  Return the current value.
+   --
+   --  Raise Constraint_Error if no value has been set.
+
+   procedure Done; --  End the current operation.
+end Probe;
+""", "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_contract_comment_uses_file_lines_after_header_comments(self):
+        source = """--  Package documentation.
+
+--  Header paragraph.
+
+package Probe is
+   procedure Reset;
+   --  Reset the current state.
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        missing = source.replace("   --  Reset the current state.\n", "")
+        result = self.run_checker(missing, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:6:4:", result.stdout)
+        self.assertIn("contract-comment: 1", result.stdout)
+
+    def test_contract_comment_must_be_adjacent_and_have_text(self):
+        result = self.run_checker(
+            """package Probe is
+   --  This comment is detached.
+
+   procedure Reset;
+   -------------------------------------------------------------------------
+
+   procedure Copy;
+   --
+end Probe;
+""", "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:4:4:", result.stdout)
+        self.assertIn("probe.ads:7:4:", result.stdout)
+        self.assertIn("contract-comment: 2", result.stdout)
+
+    def test_adjacent_declarations_do_not_share_a_contract_comment(self):
+        result = self.run_checker(
+            """package Probe is
+   procedure Reset;
+   --  Reset the current state.
+   procedure Copy;
+end Probe;
+""", "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:2:4:", result.stdout)
+        self.assertIn("probe.ads:4:4:", result.stdout)
+        self.assertIn("contract-comment-gap: 1", result.stdout)
+        self.assertIn("contract-comment: 1", result.stdout)
+
+    def test_inline_contract_continuation_belongs_to_the_first_declaration(self):
+        source = """package Probe is
+   procedure Reset; --  Reset the current
+   --  state.
+   procedure Copy;
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.ads:4:4: Add an adjacent contract comment",
+                      result.stdout)
+        self.assertIn("contract-comment: 1", result.stdout)
+        self.assertIn("contract-comment-gap: 1", result.stdout)
+
+        separated = source.replace("   procedure Copy;",
+                                   "\n   --  Copy the state.\n   procedure Copy;")
+        result = self.run_checker(separated, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_contract_comment_gap_before_declaration_after_pragma(self):
+        source = """package Probe is
+   procedure Reset;
+   --  Reset the current state.
+   pragma Inline (Reset);
+   procedure Copy; --  Copy the current state.
+end Probe;
+"""
+        result = self.run_checker(source, "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("contract-comment-gap: 1", result.stdout)
+
+        separated = source.replace("   procedure Copy", "\n   procedure Copy")
+        result = self.run_checker(separated, "probe.ads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_generic_and_combined_declaration_contracts(self):
+        result = self.run_checker(
+            """package Probe is
+   procedure Reset is null;
+
+   function Read_Value return Integer is (0);
+
+   generic
+      with procedure Report;
+   procedure Use_Reporter;
+end Probe;
+""", "probe.ads")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line in (2, 4, 6):
+            self.assertIn(f"probe.ads:{line}:4:", result.stdout)
+        self.assertIn("contract-comment: 3", result.stdout)
+
+    def test_local_forward_declaration_requires_a_contract_comment(self):
+        result = self.run_checker(
+            """procedure Probe
+is
+begin
+   declare
+      procedure Reset;
+      procedure Reset
+      is
+      begin
+         null;
+      end Reset;
+   begin
+      Reset;
+   end;
+end Probe;
+""")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.adb:5:7:", result.stdout)
+        self.assertIn("contract-comment: 1", result.stdout)
+        self.assertIn("subprogram-separator: 0", result.stdout)
+
+    def test_final_newline(self):
+        source = "procedure Probe\nis\nbegin\n   null;\nend Probe;"
+        result = self.run_checker(source)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.adb:5:11:", result.stdout)
+        self.assertIn("final-newline: 1", result.stdout)
+
+        result = self.run_checker(source + "\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_next_argument_shares_last_line_of_previous_value(self):
+        result = self.run_checker(
+            """procedure Probe
+is
+begin
+   Handle
+     (Read_Value
+        (Item => 42), Result => 1);
+end Probe;
+""")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("probe.adb:6:23:", result.stdout)
+        self.assertIn("named-actual-layout: 1", result.stdout)
+
+    def test_parse_error_fails_separately(self):
+        result = self.run_checker("procedure Broken (")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("probe.adb:", result.stderr)
+        self.assertIn("1 with parse errors", result.stdout)
+
+
+class AdaStyleBaseTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = self.repo / "src" / "probe.adb"
+        self.source.parent.mkdir()
+        self.git("init", "--template=")
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Style Test",
+             "-c", "user.email=style-test@example.invalid",
+             "-c", "commit.gpgsign=false", *args],
+            cwd=self.repo, capture_output=True, check=True, text=True)
+
+    def commit_base(self, source):
+        self.source.write_text(source, encoding="utf-8")
+        self.git("add", "src/probe.adb")
+        self.git("commit", "-m", "Record base")
+
+    def run_checker(self, *args, base="HEAD"):
+        return subprocess.run(
+            [sys.executable, CHECKER, "--base", base, *args],
+            cwd=self.repo, capture_output=True, check=False, text=True)
+
+    def test_new_violation_on_an_unchanged_line(self):
+        source = """procedure Probe
+is
+   procedure Handle (First : Integer
+   ); --  Process the supplied values.
+begin
+   null;
+end Probe;
+"""
+        self.commit_base(source)
+        self.source.write_text(
+            source.replace("   );", "     ; Second : Integer\n   );"),
+            encoding="utf-8")
+
+        diff = self.git("diff", "--unified=0").stdout
+        self.assertIn("@@ -3,0 +4 @@", diff)
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:3:22:", result.stdout)
+        self.assertIn("formal-layout: 1", result.stdout)
+
+    def test_existing_violation_survives_code_and_comment_edits(self):
+        source = """procedure Probe
+is
+   procedure Handle (First : Integer; Second : Integer);
+begin
+   null;
+end Probe;
+"""
+        self.commit_base(source)
+        edited = source.replace("   procedure Handle", "   --  Handle a pair.\n"
+                                "   procedure Handle")
+        self.source.write_text(edited.replace("First", "Left"),
+                               encoding="utf-8")
+
+        result = self.run_checker(str(self.source))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Checked 1 Ada files", result.stdout)
+        self.assertIn("formal-layout: 0", result.stdout)
+
+    def test_new_occurrence_when_another_is_fixed(self):
+        source = """procedure Probe
+is
+   procedure Old is
+   begin
+      null;
+   end Old;
+   procedure Newer
+   is
+   begin
+      null;
+   end Newer;
+begin
+   null;
+end Probe;
+"""
+        self.commit_base(source)
+        edited = source.replace("Old is", "Old\n   is")
+        self.source.write_text(edited.replace("Newer\n   is", "Newer is"),
+                               encoding="utf-8")
+
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:8:20:", result.stdout)
+        self.assertIn("body-is: 1", result.stdout)
+
+    def test_added_compliant_call_does_not_displace_an_existing_finding(self):
+        source = """procedure Probe
+is
+begin
+   null;
+   Handle (First => 1,
+           Second => 2);
+end Probe;
+"""
+        self.commit_base(source)
+        self.source.write_text(
+            source.replace("   Handle (First", "   Handle\n"
+                           "     (First => 1,\n"
+                           "      Second => 2);\n"
+                           "   Handle (First"),
+            encoding="utf-8")
+
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("named-actual-layout: 0", result.stdout)
+
+    def test_renamed_and_added_files(self):
+        self.commit_base("procedure Probe is\nbegin\n   null;\nend Probe;\n")
+        self.git("mv", "src/probe.adb", "src/renamed probe.adb")
+        added = self.source.with_name("added.adb")
+        added.write_text("procedure Added is\nbegin\n   null;\nend Added;\n",
+                         encoding="utf-8")
+        self.git("add", "src/added.adb")
+
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Checked 2 Ada files", result.stdout)
+        self.assertIn("src/added.adb:1:17:", result.stdout)
+        self.assertNotIn("src/renamed probe.adb:", result.stdout)
+        self.assertIn("body-is: 1", result.stdout)
+
+    def test_base_requires_sources_in_the_current_directory(self):
+        self.commit_base("procedure Probe\nis\nbegin\n   null;\nend Probe;\n")
+        empty = self.repo / "empty"
+        empty.mkdir()
+
+        result = subprocess.run(
+            [sys.executable, CHECKER, "--base", "HEAD"], cwd=empty,
+            capture_output=True, check=False, text=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("no Ada source files selected", result.stderr)
+
+    def test_unchanged_or_deleted_sources_require_no_parse(self):
+        self.commit_base("procedure Broken (")
+
+        for delete in (False, True):
+            with self.subTest(delete=delete):
+                if delete:
+                    self.source.unlink()
+                result = self.run_checker()
+                self.assertEqual(result.returncode, 0,
+                                 result.stdout + result.stderr)
+                self.assertIn("Checked 0 Ada files", result.stdout)
+
+    def test_base_parse_failure_is_reported(self):
+        self.commit_base("procedure Broken (")
+        self.source.write_text(
+            "procedure Probe\nis\nbegin\n   null;\nend Probe;\n",
+            encoding="utf-8")
+
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("HEAD:probe.adb:", result.stderr)
+        self.assertIn("1 with parse errors", result.stdout)
+
+    def test_contract_comment_on_a_materially_changed_declaration(self):
+        source = """procedure Probe
+is
+   procedure Handle (Value : Integer);
+begin
+   null;
+end Probe;
+"""
+        self.commit_base(source)
+        for edited, expected in (
+                (source.replace("Value : Integer", "Value  : integer"), 0),
+                (source.replace("Integer", "Positive"), 1)):
+            with self.subTest(expected=expected):
+                self.source.write_text(edited, encoding="utf-8")
+                result = self.run_checker()
+                self.assertEqual(result.returncode, expected,
+                                 result.stdout + result.stderr)
+                self.assertIn(f"contract-comment: {expected}", result.stdout)
+
+    def test_removing_a_contract_comment_reports_unchanged_declaration(self):
+        source = """procedure Probe
+is
+   procedure Handle (Value : Integer);
+   --  Process the supplied value.
+begin
+   null;
+end Probe;
+"""
+        self.commit_base(source)
+        edited = source.replace("   --  Process the supplied value.\n", "")
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:3:4:", result.stdout)
+        self.assertIn("contract-comment: 1", result.stdout)
+
+    def test_base_cannot_hide_a_removed_contract_behind_a_continuation(self):
+        source = """package body Probe is
+   procedure Reset; --  Reset the current
+   --  state.
+   procedure Copy; --  Copy the current state.
+end Probe;
+"""
+        self.commit_base(source)
+        edited = source.replace(" --  Copy the current state.", "")
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:4:4:", result.stdout)
+        self.assertIn("contract-comment: 1", result.stdout)
+        self.assertIn("contract-comment-gap: 0", result.stdout)
+
+    def test_removing_separator_reports_unchanged_body(self):
+        self.commit_base(PACKAGE_BODY.format(separator=DIVIDER))
+        self.source.write_text(PACKAGE_BODY.format(separator=""),
+                               encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/probe.adb:8:4:", result.stdout)
+        self.assertIn("subprogram-separator: 1", result.stdout)
+
+    def test_final_newline_compares_file_endings(self):
+        source = "procedure Probe\nis\nbegin\n   null;\nend Probe;\n"
+        self.commit_base(source)
+        self.source.write_text(source.rstrip("\n"), encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("final-newline: 1", result.stdout)
+
+        self.commit_base(source.rstrip("\n"))
+        edited = source.replace("   null;", "   null;\n   null;").rstrip("\n")
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("final-newline: 0", result.stdout)
+
+    def test_source_conventions_compared_with_base(self):
+        source = """with Ada.Text_IO;
+with Ada.Streams;
+package body Probe is
+   procedure Handle
+     (First : Integer;
+      Second : Integer)
+   is
+   begin
+      null;
+   end Handle;
+end Probe;
+"""
+        self.commit_base(source)
+        edited = source.replace("IO;\nwith Ada", "IO; with Ada")
+        edited = edited.replace("     (First", "      (First")
+        edited = edited.replace("Probe is", "Probe\nis")
+        self.source.write_text(edited, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for rule in ("with-layout", "profile-opening", "package-is"):
+            self.assertIn(f"{rule}: 1", result.stdout)
+
+        self.commit_base(edited)
+        unrelated = edited.replace("      null;", "      null; --  Keep stub.")
+        self.source.write_text(unrelated, encoding="utf-8")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for rule in ("with-layout", "profile-opening", "package-is"):
+            self.assertIn(f"{rule}: 0", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
