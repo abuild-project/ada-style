@@ -197,6 +197,13 @@ The merge-request fixtures create their own Git repositories.
 .venv/bin/python scripts/tests/test_ada_style.py
 ```
 
+## Contributing
+
+The test suite must pass. Add tests and a before-and-after pair in
+the [rule examples](doc/rule-examples.md) for each new or changed rule.
+Contributions are licensed under GPL-2.0-or-later. Follow the private
+reporting process in [SECURITY.md](SECURITY.md) for security issues.
+
 ## Licence
 
 Copyright © 2026 Matthias Weidle.
