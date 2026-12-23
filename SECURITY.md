@@ -1,8 +1,9 @@
 # Security
 
-## Supported version
+## Supported versions
 
-The current state of `main` receives security fixes.
+Report issues that affect the latest release or the current state of
+`main`. Security fixes are published in a new release.
 
 ## Reporting
 
